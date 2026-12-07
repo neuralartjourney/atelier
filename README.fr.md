@@ -88,6 +88,22 @@ réglage du moteur, dans `%USERPROFILE%\.atelier\settings.json` :
 | sans question | ce qui est permis d'avance ; le reste est refusé sans vous déranger |
 | tout autorisé | tout (`--dangerously-skip-permissions`, à vos risques) |
 
+## Voir et utiliser l'écran (facultatif, expérimental)
+
+Atelier peut laisser le modèle regarder votre écran et se servir de la souris et du clavier, pour ce qui ne se
+fait pas en ligne de commande : il photographie l'écran, clique à un point de l'image et tape au clavier. C'est
+éteint par défaut. Pour l'allumer, lancez Atelier avec `--screen` ou mettez `"screen_control": true` dans les réglages.
+
+- Chaque geste demande votre accord, et la demande dit quelle fenêtre il vise. « Oui, et ne plus demander » retient
+  un programme pour la session (`Screen(notepad.exe)` dans le réglage `permissions` le fait pour de bon).
+- Le modèle ne peut jamais cliquer ni taper dans la fenêtre d'Atelier : il ne peut donc pas répondre à ses propres
+  demandes d'accord.
+- Cela ne marche que dans la fenêtre (pas avec `--terminal` ni `-p`), sur l'écran principal.
+- Une capture montre au modèle tout ce qui est à l'écran, et le titre des fenêtres ouvertes. Elle reste sur votre
+  ordinateur, comme le reste.
+- Le résultat dépend du modèle : il lui faut un modèle qui lit les images, et un modèle local peut manquer les
+  petites cibles. Photographier une seule fenêtre (`window`) lui donne une image plus nette que tout l'écran.
+
 ## Les langues
 
 L'interface prend la langue de Windows. Pour en choisir une autre : `/langue en` dans l'appli, `--lang en` au
@@ -121,7 +137,7 @@ un modèle Qwen4. Elle n'a pas été essayée avec d'autres moteurs. Les signale
   morceaux ; la liste de fichiers s'arrête à 100 et la recherche à 250 résultats ; la conversation est résumée
   d'office quand elle approche de la mémoire du modèle.
 - Réglages, dans `%USERPROFILE%\.atelier\settings.json` ou `.atelier\settings.json` dans un projet :
-  `strata_config`, `language`, `base_url`, `model`, `effort`, `mode`, `max_tokens`, `permissions` (`allow` et
+  `strata_config`, `language`, `screen_control`, `base_url`, `model`, `effort`, `mode`, `max_tokens`, `permissions` (`allow` et
   `deny`, par exemple `"Shell(git status*)"`), `auto_engine`, `engine_command`, `engine_cwd`, `busy_processes`,
   `shell_default_timeout_ms`, `shell_max_timeout_ms`, `shell_output_max`, `autocompact_pct`.
 - Données : conversations dans `%USERPROFILE%\.atelier\sessions\`, historiques complets après un résumé dans

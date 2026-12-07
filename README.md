@@ -86,6 +86,21 @@ Escape interrupts the work in progress, or answers "No" to an approval request. 
 | no questions | what was allowed in advance; the rest is refused without disturbing you |
 | everything allowed | everything (`--dangerously-skip-permissions`, at your own risk) |
 
+## Seeing and using the screen (optional, experimental)
+
+Atelier can let the model look at your screen and use the mouse and keyboard, for tasks that have no command line:
+it takes a screenshot, clicks at a point of the image, and types. This is off by default. To turn it on, start
+Atelier with `--screen` or put `"screen_control": true` in the settings.
+
+- Every gesture asks for your approval, and the request says which window it targets. "Yes, and don't ask again"
+  remembers one program for the session (`Screen(notepad.exe)` in the `permissions` settings does it for good).
+- The model can never click or type in Atelier's own window, so it cannot answer its own approval requests.
+- It only works in the window (not with `--terminal` or `-p`), on the main screen.
+- A screenshot shows the model everything that is on the screen, and the titles of the open windows. It stays on
+  your computer, like the rest.
+- How well this works depends on the model: it needs a model that reads images, and a local model may miss small
+  targets. Photographing one window (`window`) gives it a sharper image than the whole screen.
+
 ## Languages
 
 The interface takes the language of Windows. To choose another one: `/langue en` in the app, `--lang en` on the
@@ -118,7 +133,7 @@ It has not been tried with other engines. Bug reports are welcome.
   stops at 100 and the search at 250 results; the conversation is summarized automatically when it nears the
   model's memory.
 - Settings, in `%USERPROFILE%\.atelier\settings.json` or `.atelier\settings.json` in a project: `strata_config`,
-  `language`, `base_url`, `model`, `effort`, `mode`, `max_tokens`, `permissions` (`allow` and `deny`, for example
+  `language`, `screen_control`, `base_url`, `model`, `effort`, `mode`, `max_tokens`, `permissions` (`allow` and `deny`, for example
   `"Shell(git status*)"`), `auto_engine`, `engine_command`, `engine_cwd`, `busy_processes`,
   `shell_default_timeout_ms`, `shell_max_timeout_ms`, `shell_output_max`, `autocompact_pct`.
 - Data: conversations in `%USERPROFILE%\.atelier\sessions\`, full histories after a summary in `archives\`,
