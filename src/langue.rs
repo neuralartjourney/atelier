@@ -55,6 +55,16 @@ macro_rules! t {
     }};
 }
 
+/// Note un texte à traduire là où `t!` ne peut pas servir (une constante, un tableau de constantes) : le texte
+/// reste tel quel, et c'est à l'endroit où il est affiché qu'on le traduit, avec `crate::langue::tr(texte)`.
+/// Cette marque sert aussi à retrouver tous les textes pour préparer les dictionnaires.
+#[macro_export]
+macro_rules! tn {
+    ($fr:literal) => {
+        $fr
+    };
+}
+
 /// Le code de la langue en cours (« fr », « en »…).
 pub fn code() -> String {
     ETAT.read().ok().and_then(|e| e.as_ref().map(|e| e.code.clone())).unwrap_or_else(|| "fr".to_string())
