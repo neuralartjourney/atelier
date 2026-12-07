@@ -270,6 +270,13 @@ pub fn resume(cfg: &Config, nom: &str, args: &Value) -> String {
 
 // ------------------------------------------------------------------------------------------ fichiers
 
+fn est_archive(chemin: &Path) -> bool {
+    matches!(
+        chemin.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref(),
+        Some("zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst")
+    )
+}
+
 fn est_image(chemin: &Path) -> bool {
     matches!(
         chemin.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref(),
@@ -309,6 +316,12 @@ fn lire(cfg: &Config, etat: &mut EtatOutils, args: &Value) -> Sortie {
     }
     if est_image(&chemin) {
         return Sortie::echec(tm!("C'est une image : cet outil ne lit que du texte. La personne peut la joindre en écrivant son chemin dans son message."));
+    }
+    if est_archive(&chemin) {
+        return Sortie::echec(tm!(
+            "C'est une archive : cet outil ne lit que du texte. Regardez son contenu avec Shell : tar -tf \"{chemin}\". Pour l'extraire, créez un sous-dossier puis : tar -xf \"{chemin}\" -C le-sous-dossier (ou Expand-Archive pour un .zip). Si tar ne sait pas lire cette archive, dites à la personne qu'il faut un programme comme 7-Zip.",
+            chemin = chemin.display()
+        ));
     }
     let par_morceaux = args.get("offset").is_some_and(|v| !v.is_null()) || args.get("limit").is_some_and(|v| !v.is_null());
     let taille = std::fs::metadata(&chemin).map(|m| m.len()).unwrap_or(0);
@@ -1035,3 +1048,13 @@ pub fn nom_canonique(nom: &str) -> String {
 #[cfg(test)]
 #[path = "essais_outils.rs"]
 mod essais;
+
+#[cfg(test)]
+mod essais_archives {
+    #[test]
+    fn une_archive_est_reconnue_a_son_extension() {
+        assert!(super::est_archive(std::path::Path::new("C:\dossier\Jeu.ZIP")));
+        assert!(super::est_archive(std::path::Path::new("sauvegarde.rar")));
+        assert!(!super::est_archive(std::path::Path::new("notes.txt")));
+    }
+}

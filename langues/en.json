@@ -124,7 +124,6 @@
  "Votre accord est demandé": "Your approval is needed",
  "Non, et dire quoi faire à la place": "No, and say what to do instead",
  "↳ à suivre : {texte}": "↳ up next: {texte}",
- "Joindre une image": "Attach an image",
  "Répondez d'abord à la demande d'accord ci-dessus": "First answer the approval request above",
  "Tapez / pour les commandes.": "Type / for commands.",
  "Interrompre (Échap)": "Interrupt (Esc)",
@@ -135,8 +134,6 @@
  "high · poussée": "high · thorough",
  "xhigh · maximale": "xhigh · maximum",
  "Dossier de travail": "Working folder",
- "Image à montrer au modèle": "Image to show the model",
- "Images": "Images",
  "Dossier de l'image impossible à créer : {e}": "Could not create the image folder: {e}",
  "Fichier image impossible à créer : {e}": "Could not create the image file: {e}",
  "Écriture de l'image impossible : {e}": "Could not write the image: {e}",
@@ -453,5 +450,11 @@
  "Le pilotage de l'écran n'est pas activé. La personne peut l'activer avec le réglage « screen_control » ou l'option --screen, dans la fenêtre d'Atelier.": "Screen control is not enabled. The user can enable it with the \"screen_control\" setting or the --screen option, in Atelier's window.",
  "image montrée au modèle": "image shown to the model",
  "clic fait": "click done",
- "frappe faite": "typing done"
+ "frappe faite": "typing done",
+ "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Attach files (you can also drop them into the window)",
+ "Fichiers à joindre": "Files to attach",
+ "Déposez les fichiers pour les joindre à votre message": "Drop the files to attach them to your message",
+ "\n# Fichiers joints\n- Quand la personne joint un fichier, son chemin complet est écrit entre guillemets dans son message.\n- Une image jointe vous est montrée directement. Un fichier texte se lit avec Read.\n- Une archive (.zip, .rar, .7z, .tar, .gz) ne se lit pas avec Read. Regardez d'abord son contenu avec Shell (tar -tf \"chemin\"), puis extrayez-la dans un sous-dossier si c'est utile (tar -xf \"chemin\" -C sous-dossier, ou Expand-Archive pour un .zip). Si tar ne sait pas la lire, dites à la personne qu'il faut un programme comme 7-Zip.\n": "\n# Attached files\n- When the user attaches a file, its full path is written in quotes in their message.\n- An attached image is shown to you directly. A text file is read with Read.\n- An archive (.zip, .rar, .7z, .tar, .gz) cannot be read with Read. First look at its contents with Shell (tar -tf \"path\"), then extract it into a subfolder if that is useful (tar -xf \"path\" -C subfolder, or Expand-Archive for a .zip). If tar cannot read it, tell the user that a program such as 7-Zip is needed.\n",
+ "\n# Écran\n- Vous pouvez voir et utiliser l'écran de l'ordinateur : Screenshot le photographie et vous montre l'image, Click clique à un point de cette image, Type tape au clavier dans la fenêtre du dernier clic.\n- Commencez toujours par Screenshot, et refaites-en un après chaque geste pour voir le résultat. Pour une image plus nette, photographiez une seule fenêtre (paramètre window).\n- Préférez vos autres outils quand ils suffisent : une commande ou une lecture de fichier est plus sûre qu'un clic.\n": "\n# Screen\n- You can see and use the computer's screen: Screenshot takes a picture of it and shows you the image, Click clicks at a point of that image, Type types on the keyboard in the window of the last click.\n- Always start with Screenshot, and take another one after each action to see the result. For a sharper image, capture a single window (the window parameter).\n- Prefer your other tools when they are enough: a command or a file read is safer than a click.\n",
+ "C'est une archive : cet outil ne lit que du texte. Regardez son contenu avec Shell : tar -tf \"{chemin}\". Pour l'extraire, créez un sous-dossier puis : tar -xf \"{chemin}\" -C le-sous-dossier (ou Expand-Archive pour un .zip). Si tar ne sait pas lire cette archive, dites à la personne qu'il faut un programme comme 7-Zip.": "This is an archive: this tool only reads text. Look at its contents with Shell: tar -tf \"{chemin}\". To extract it, create a subfolder, then: tar -xf \"{chemin}\" -C the-subfolder (or Expand-Archive for a .zip). If tar cannot read this archive, tell the user that a program such as 7-Zip is needed."
 }

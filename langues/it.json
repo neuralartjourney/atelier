@@ -103,7 +103,6 @@
  "Votre accord est demandé": "È richiesta la tua autorizzazione",
  "Non, et dire quoi faire à la place": "No, e dire che cosa fare invece",
  "↳ à suivre : {texte}": "↳ a seguire: {texte}",
- "Joindre une image": "Allega un'immagine",
  "Répondez d'abord à la demande d'accord ci-dessus": "Rispondi prima alla richiesta di autorizzazione qui sopra",
  "Tapez / pour les commandes.": "Digita / per i comandi.",
  "Interrompre (Échap)": "Interrompi (Esc)",
@@ -114,8 +113,6 @@
  "high · poussée": "high · approfondito",
  "xhigh · maximale": "xhigh · massimo",
  "Dossier de travail": "Cartella di lavoro",
- "Image à montrer au modèle": "Immagine da mostrare al modello",
- "Images": "Immagini",
  "Dossier de l'image impossible à créer : {e}": "Impossibile creare la cartella dell'immagine: {e}",
  "Fichier image impossible à créer : {e}": "Impossibile creare il file dell'immagine: {e}",
  "Écriture de l'image impossible : {e}": "Impossibile scrivere l'immagine: {e}",
@@ -289,5 +286,8 @@
  "Frappe({texte})": "Digita({texte})",
  "image montrée au modèle": "immagine mostrata al modello",
  "clic fait": "clic eseguito",
- "frappe faite": "digitazione eseguita"
+ "frappe faite": "digitazione eseguita",
+ "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Allega file (puoi anche trascinarli nella finestra)",
+ "Fichiers à joindre": "File da allegare",
+ "Déposez les fichiers pour les joindre à votre message": "Rilascia i file per allegarli al messaggio"
 }

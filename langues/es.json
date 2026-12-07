@@ -103,7 +103,6 @@
  "Votre accord est demandé": "Se solicita su permiso",
  "Non, et dire quoi faire à la place": "No, y decir qué hacer en su lugar",
  "↳ à suivre : {texte}": "↳ a continuación: {texte}",
- "Joindre une image": "Adjuntar una imagen",
  "Répondez d'abord à la demande d'accord ci-dessus": "Responda primero a la solicitud de permiso de arriba",
  "Tapez / pour les commandes.": "Escriba / para ver los comandos.",
  "Interrompre (Échap)": "Interrumpir (Esc)",
@@ -114,8 +113,6 @@
  "high · poussée": "high · profundo",
  "xhigh · maximale": "xhigh · máximo",
  "Dossier de travail": "Carpeta de trabajo",
- "Image à montrer au modèle": "Imagen para mostrar al modelo",
- "Images": "Imágenes",
  "Dossier de l'image impossible à créer : {e}": "No se pudo crear la carpeta de la imagen: {e}",
  "Fichier image impossible à créer : {e}": "No se pudo crear el archivo de imagen: {e}",
  "Écriture de l'image impossible : {e}": "No se pudo escribir la imagen: {e}",
@@ -289,5 +286,8 @@
  "Frappe({texte})": "Teclear({texte})",
  "image montrée au modèle": "imagen mostrada al modelo",
  "clic fait": "clic hecho",
- "frappe faite": "tecleo hecho"
+ "frappe faite": "tecleo hecho",
+ "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Adjuntar archivos (también puede soltarlos en la ventana)",
+ "Fichiers à joindre": "Archivos para adjuntar",
+ "Déposez les fichiers pour les joindre à votre message": "Suelte los archivos para adjuntarlos a su mensaje"
 }

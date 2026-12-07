@@ -103,7 +103,6 @@
  "Votre accord est demandé": "Требуется ваше разрешение",
  "Non, et dire quoi faire à la place": "Нет, и сказать, что сделать вместо этого",
  "↳ à suivre : {texte}": "↳ далее: {texte}",
- "Joindre une image": "Прикрепить изображение",
  "Répondez d'abord à la demande d'accord ci-dessus": "Сначала ответьте на запрос разрешения выше",
  "Tapez / pour les commandes.": "Введите / для списка команд.",
  "Interrompre (Échap)": "Прервать (Esc)",
@@ -114,8 +113,6 @@
  "high · poussée": "high · углублённое",
  "xhigh · maximale": "xhigh · максимальное",
  "Dossier de travail": "Рабочая папка",
- "Image à montrer au modèle": "Изображение, которое нужно показать модели",
- "Images": "Изображения",
  "Dossier de l'image impossible à créer : {e}": "Не удалось создать папку для изображения: {e}",
  "Fichier image impossible à créer : {e}": "Не удалось создать файл изображения: {e}",
  "Écriture de l'image impossible : {e}": "Не удалось записать изображение: {e}",
@@ -289,5 +286,8 @@
  "Frappe({texte})": "Ввод({texte})",
  "image montrée au modèle": "изображение показано модели",
  "clic fait": "щелчок выполнен",
- "frappe faite": "ввод выполнен"
+ "frappe faite": "ввод выполнен",
+ "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Прикрепить файлы (их можно также перетащить в окно)",
+ "Fichiers à joindre": "Файлы для прикрепления",
+ "Déposez les fichiers pour les joindre à votre message": "Отпустите файлы, чтобы прикрепить их к сообщению"
 }

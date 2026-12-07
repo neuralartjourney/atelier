@@ -813,7 +813,7 @@ impl Fenetre {
                 egui::Frame::new().fill(CARTE).stroke(egui::Stroke::new(1.0, BORD)).corner_radius(12).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(RichText::new("+").size(18.0).color(GRIS)).frame(false)).on_hover_text(t!("Joindre une image")).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("+").size(18.0).color(GRIS)).frame(false)).on_hover_text(t!("Joindre des fichiers (on peut aussi les déposer dans la fenêtre)")).clicked() {
                             actions.push(Action::JoindreImage);
                         }
                         let invite = if self.app.accord.is_some() {
@@ -980,12 +980,8 @@ impl Fenetre {
                 }
             }
             Action::JoindreImage => {
-                if let Some(f) = rfd::FileDialog::new().set_title(t!("Image à montrer au modèle")).add_filter(t!("Images"), &["png", "jpg", "jpeg", "gif", "bmp", "webp"]).pick_file() {
-                    if !self.texte.is_empty() && !self.texte.ends_with(char::is_whitespace) {
-                        self.texte.push(' ');
-                    }
-                    self.texte.push_str(&format!("\"{}\" ", f.display()));
-                    self.focus_voulu = true;
+                if let Some(fichiers) = rfd::FileDialog::new().set_title(t!("Fichiers à joindre")).set_directory(&self.app.cfg.cwd).pick_files() {
+                    self.joindre(fichiers);
                 }
             }
             Action::Montrer(chemin) => {
@@ -1044,6 +1040,21 @@ impl Fenetre {
     }
 }
 
+impl Fenetre {
+    /// Joint des fichiers au message en cours : leur chemin est écrit entre guillemets dans la zone de saisie.
+    /// Une image est alors montrée au modèle ; pour les autres fichiers, le modèle sait où ils sont.
+    fn joindre(&mut self, fichiers: Vec<std::path::PathBuf>) {
+        for f in fichiers {
+            if !self.texte.is_empty() && !self.texte.ends_with(char::is_whitespace) {
+                self.texte.push(' ');
+            }
+            let chemin = f.to_string_lossy();
+            self.texte.push_str(&format!("\"{}\" ", chemin.trim_start_matches("\\\\?\\")));
+        }
+        self.focus_voulu = true;
+    }
+}
+
 impl eframe::App for Fenetre {
     fn update(&mut self, ctx: &egui::Context, _cadre: &mut eframe::Frame) {
         while let Ok(m) = self.app.rx_msg.try_recv() {
@@ -1058,6 +1069,18 @@ impl eframe::App for Fenetre {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.relire_listes();
+        // Des fichiers déposés dans la fenêtre sont joints au message en cours d'écriture.
+        let deposes: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if !deposes.is_empty() {
+            self.joindre(deposes);
+        }
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            egui::Area::new(egui::Id::new("depot-de-fichiers")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Frame::new().fill(CARTE).stroke(egui::Stroke::new(1.5, ACCENT)).corner_radius(12).inner_margin(egui::Margin::symmetric(22, 16)).show(ui, |ui| {
+                    ui.label(RichText::new(t!("Déposez les fichiers pour les joindre à votre message")).size(17.0).color(TEXTE));
+                });
+            });
+        }
         let mut actions: Vec<Action> = Vec::new();
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.app.accord.is_some() {
@@ -1109,6 +1132,7 @@ pub fn ouvrir(mut app: App, image: Option<PathBuf>) -> i32 {
         .with_title("Atelier")
         .with_inner_size([1320.0, 820.0])
         .with_min_inner_size([760.0, 480.0])
+        .with_drag_and_drop(true)
         .with_icon(icone());
     if controle {
         fenetre = fenetre.with_active(false);

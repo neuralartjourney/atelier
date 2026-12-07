@@ -103,7 +103,6 @@
  "Votre accord est demandé": "Onayınız isteniyor",
  "Non, et dire quoi faire à la place": "Hayır, yerine ne yapılacağını söyle",
  "↳ à suivre : {texte}": "↳ sırada: {texte}",
- "Joindre une image": "Resim ekle",
  "Répondez d'abord à la demande d'accord ci-dessus": "Önce yukarıdaki onay isteğini yanıtlayın",
  "Tapez / pour les commandes.": "Komutlar için / yazın.",
  "Interrompre (Échap)": "Durdur (Esc)",
@@ -114,8 +113,6 @@
  "high · poussée": "high · derin",
  "xhigh · maximale": "xhigh · en yüksek",
  "Dossier de travail": "Çalışma klasörü",
- "Image à montrer au modèle": "Modele gösterilecek resim",
- "Images": "Resimler",
  "Dossier de l'image impossible à créer : {e}": "Resim klasörü oluşturulamadı: {e}",
  "Fichier image impossible à créer : {e}": "Resim dosyası oluşturulamadı: {e}",
  "Écriture de l'image impossible : {e}": "Resim yazılamadı: {e}",
@@ -289,5 +286,8 @@
  "Frappe({texte})": "Tuşla({texte})",
  "image montrée au modèle": "resim modele gösterildi",
  "clic fait": "tıklandı",
- "frappe faite": "tuşlandı"
+ "frappe faite": "tuşlandı",
+ "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Dosya ekle (dosyaları pencereye de bırakabilirsiniz)",
+ "Fichiers à joindre": "Eklenecek dosyalar",
+ "Déposez les fichiers pour les joindre à votre message": "Dosyaları mesajınıza eklemek için bırakın"
 }

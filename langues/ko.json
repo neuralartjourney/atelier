@@ -103,7 +103,6 @@
  "Votre accord est demandé": "승인이 필요합니다",
  "Non, et dire quoi faire à la place": "아니요, 대신 할 일을 알려 주기",
  "↳ à suivre : {texte}": "↳ 다음에 보낼 내용: {texte}",
- "Joindre une image": "이미지 첨부",
  "Répondez d'abord à la demande d'accord ci-dessus": "먼저 위의 승인 요청에 답하세요",
  "Tapez / pour les commandes.": "/ 를 입력하면 명령이 표시됩니다.",
  "Interrompre (Échap)": "중단 (Esc)",
@@ -114,8 +113,6 @@
  "high · poussée": "high · 깊게",
  "xhigh · maximale": "xhigh · 최대",
  "Dossier de travail": "작업 폴더",
- "Image à montrer au modèle": "모델에게 보여 줄 이미지",
- "Images": "이미지",
  "Dossier de l'image impossible à créer : {e}": "이미지 폴더를 만들 수 없습니다: {e}",
  "Fichier image impossible à créer : {e}": "이미지 파일을 만들 수 없습니다: {e}",
  "Écriture de l'image impossible : {e}": "이미지를 쓸 수 없습니다: {e}",
@@ -289,5 +286,8 @@
  "Frappe({texte})": "입력({texte})",
  "image montrée au modèle": "이미지를 모델에게 보여 줌",
  "clic fait": "클릭 완료",
- "frappe faite": "입력 완료"
+ "frappe faite": "입력 완료",
+ "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "파일 첨부(창에 끌어다 놓을 수도 있습니다)",
+ "Fichiers à joindre": "첨부할 파일",
+ "Déposez les fichiers pour les joindre à votre message": "파일을 놓으면 메시지에 첨부됩니다"
 }

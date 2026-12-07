@@ -103,7 +103,6 @@
  "Votre accord est demandé": "Uw toestemming is nodig",
  "Non, et dire quoi faire à la place": "Nee, en zeggen wat er in plaats daarvan moet gebeuren",
  "↳ à suivre : {texte}": "↳ hierna: {texte}",
- "Joindre une image": "Een afbeelding toevoegen",
  "Répondez d'abord à la demande d'accord ci-dessus": "Beantwoord eerst het verzoek om toestemming hierboven",
  "Tapez / pour les commandes.": "Typ / voor de opdrachten.",
  "Interrompre (Échap)": "Onderbreken (Esc)",
@@ -114,8 +113,6 @@
  "high · poussée": "high · grondig",
  "xhigh · maximale": "xhigh · maximaal",
  "Dossier de travail": "Werkmap",
- "Image à montrer au modèle": "Afbeelding om aan het model te tonen",
- "Images": "Afbeeldingen",
  "Dossier de l'image impossible à créer : {e}": "De map voor de afbeelding kan niet worden gemaakt: {e}",
  "Fichier image impossible à créer : {e}": "Het afbeeldingsbestand kan niet worden gemaakt: {e}",
  "Écriture de l'image impossible : {e}": "De afbeelding kan niet worden geschreven: {e}",
@@ -289,5 +286,8 @@
  "Frappe({texte})": "Typen({texte})",
  "image montrée au modèle": "afbeelding aan het model getoond",
  "clic fait": "klik uitgevoerd",
- "frappe faite": "getypt"
+ "frappe faite": "getypt",
+ "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Bestanden bijvoegen (u kunt ze ook in het venster neerzetten)",
+ "Fichiers à joindre": "Bij te voegen bestanden",
+ "Déposez les fichiers pour les joindre à votre message": "Zet de bestanden hier neer om ze aan uw bericht toe te voegen"
 }

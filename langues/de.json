@@ -103,7 +103,6 @@
  "Votre accord est demandé": "Ihre Zustimmung ist erforderlich",
  "Non, et dire quoi faire à la place": "Nein, und sagen, was stattdessen zu tun ist",
  "↳ à suivre : {texte}": "↳ als Nächstes: {texte}",
- "Joindre une image": "Bild anhängen",
  "Répondez d'abord à la demande d'accord ci-dessus": "Beantworten Sie zuerst die Bitte um Zustimmung weiter oben",
  "Tapez / pour les commandes.": "Geben Sie / für die Befehle ein.",
  "Interrompre (Échap)": "Unterbrechen (Esc)",
@@ -114,8 +113,6 @@
  "high · poussée": "high · gründlich",
  "xhigh · maximale": "xhigh · maximal",
  "Dossier de travail": "Arbeitsordner",
- "Image à montrer au modèle": "Bild, das dem Modell gezeigt werden soll",
- "Images": "Bilder",
  "Dossier de l'image impossible à créer : {e}": "Der Bildordner konnte nicht erstellt werden: {e}",
  "Fichier image impossible à créer : {e}": "Die Bilddatei konnte nicht erstellt werden: {e}",
  "Écriture de l'image impossible : {e}": "Das Bild konnte nicht geschrieben werden: {e}",
@@ -289,5 +286,8 @@
  "Frappe({texte})": "Tippen({texte})",
  "image montrée au modèle": "Bild dem Modell gezeigt",
  "clic fait": "Klick ausgeführt",
- "frappe faite": "Tastatureingabe ausgeführt"
+ "frappe faite": "Tastatureingabe ausgeführt",
+ "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Dateien anhängen (Sie können sie auch im Fenster ablegen)",
+ "Fichiers à joindre": "Dateien zum Anhängen",
+ "Déposez les fichiers pour les joindre à votre message": "Legen Sie die Dateien hier ab, um sie an Ihre Nachricht anzuhängen"
 }

@@ -103,7 +103,6 @@
  "Votre accord est demandé": "許可が必要です",
  "Non, et dire quoi faire à la place": "いいえ、代わりにどうするかを伝える",
  "↳ à suivre : {texte}": "↳ 次に送信: {texte}",
- "Joindre une image": "画像を添付",
  "Répondez d'abord à la demande d'accord ci-dessus": "先に上の許可の確認に答えてください",
  "Tapez / pour les commandes.": "/ を入力するとコマンドを表示します。",
  "Interrompre (Échap)": "中断 (Esc)",
@@ -114,8 +113,6 @@
  "high · poussée": "high · じっくり",
  "xhigh · maximale": "xhigh · 最大",
  "Dossier de travail": "作業フォルダー",
- "Image à montrer au modèle": "モデルに見せる画像",
- "Images": "画像",
  "Dossier de l'image impossible à créer : {e}": "画像用のフォルダーを作成できません: {e}",
  "Fichier image impossible à créer : {e}": "画像ファイルを作成できません: {e}",
  "Écriture de l'image impossible : {e}": "画像を書き込めません: {e}",
@@ -289,5 +286,8 @@
  "Frappe({texte})": "入力({texte})",
  "image montrée au modèle": "画像をモデルに見せました",
  "clic fait": "クリックしました",
- "frappe faite": "入力しました"
+ "frappe faite": "入力しました",
+ "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "ファイルを添付（ウィンドウにドロップすることもできます）",
+ "Fichiers à joindre": "添付するファイル",
+ "Déposez les fichiers pour les joindre à votre message": "ファイルをドロップするとメッセージに添付されます"
 }

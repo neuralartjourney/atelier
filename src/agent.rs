@@ -186,6 +186,20 @@ pub fn consignes(cfg: &Config, memoire: &[PathBuf]) -> String {
     for d in &cfg.extra_dirs {
         t.push_str(&tm!("- Autre dossier autorisé : {dossier}\n", dossier = d.display()));
     }
+    t.push_str(tm!(
+        "\n# Fichiers joints\n\
+- Quand la personne joint un fichier, son chemin complet est écrit entre guillemets dans son message.\n\
+- Une image jointe vous est montrée directement. Un fichier texte se lit avec Read.\n\
+- Une archive (.zip, .rar, .7z, .tar, .gz) ne se lit pas avec Read. Regardez d'abord son contenu avec Shell (tar -tf \"chemin\"), puis extrayez-la dans un sous-dossier si c'est utile (tar -xf \"chemin\" -C sous-dossier, ou Expand-Archive pour un .zip). Si tar ne sait pas la lire, dites à la personne qu'il faut un programme comme 7-Zip.\n"
+    ));
+    if cfg.ecran {
+        t.push_str(tm!(
+            "\n# Écran\n\
+- Vous pouvez voir et utiliser l'écran de l'ordinateur : Screenshot le photographie et vous montre l'image, Click clique à un point de cette image, Type tape au clavier dans la fenêtre du dernier clic.\n\
+- Commencez toujours par Screenshot, et refaites-en un après chaque geste pour voir le résultat. Pour une image plus nette, photographiez une seule fenêtre (paramètre window).\n\
+- Préférez vos autres outils quand ils suffisent : une commande ou une lecture de fichier est plus sûre qu'un clic.\n"
+        ));
+    }
     for f in memoire {
         if let Some(contenu) = lire_memoire(f) {
             t.push_str(&tm!(

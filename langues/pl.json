@@ -103,7 +103,6 @@
  "Votre accord est demandé": "Potrzebna jest Twoja zgoda",
  "Non, et dire quoi faire à la place": "Nie, i powiedz, co zrobić zamiast tego",
  "↳ à suivre : {texte}": "↳ w kolejce: {texte}",
- "Joindre une image": "Dołącz obraz",
  "Répondez d'abord à la demande d'accord ci-dessus": "Najpierw odpowiedz na prośbę o zgodę powyżej",
  "Tapez / pour les commandes.": "Wpisz /, aby zobaczyć polecenia.",
  "Interrompre (Échap)": "Przerwij (Esc)",
@@ -114,8 +113,6 @@
  "high · poussée": "high · pogłębione",
  "xhigh · maximale": "xhigh · maksymalne",
  "Dossier de travail": "Folder roboczy",
- "Image à montrer au modèle": "Obraz do pokazania modelowi",
- "Images": "Obrazy",
  "Dossier de l'image impossible à créer : {e}": "Nie można utworzyć folderu obrazu: {e}",
  "Fichier image impossible à créer : {e}": "Nie można utworzyć pliku obrazu: {e}",
  "Écriture de l'image impossible : {e}": "Nie można zapisać obrazu: {e}",
@@ -289,5 +286,8 @@
  "Frappe({texte})": "Wpisywanie({texte})",
  "image montrée au modèle": "obraz pokazany modelowi",
  "clic fait": "kliknięto",
- "frappe faite": "wpisano"
+ "frappe faite": "wpisano",
+ "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Dołącz pliki (możesz też upuścić je w oknie)",
+ "Fichiers à joindre": "Pliki do dołączenia",
+ "Déposez les fichiers pour les joindre à votre message": "Upuść pliki, aby dołączyć je do wiadomości"
 }

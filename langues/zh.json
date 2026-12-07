@@ -103,7 +103,6 @@
  "Votre accord est demandé": "需要您的许可",
  "Non, et dire quoi faire à la place": "否，并说明改做什么",
  "↳ à suivre : {texte}": "↳ 待发送: {texte}",
- "Joindre une image": "附加图片",
  "Répondez d'abord à la demande d'accord ci-dessus": "请先回应上方的许可请求",
  "Tapez / pour les commandes.": "输入 / 查看命令。",
  "Interrompre (Échap)": "中断 (Esc)",
@@ -114,8 +113,6 @@
  "high · poussée": "high · 深入",
  "xhigh · maximale": "xhigh · 最大",
  "Dossier de travail": "工作文件夹",
- "Image à montrer au modèle": "要给模型看的图片",
- "Images": "图片",
  "Dossier de l'image impossible à créer : {e}": "无法创建图片文件夹: {e}",
  "Fichier image impossible à créer : {e}": "无法创建图片文件: {e}",
  "Écriture de l'image impossible : {e}": "无法写入图片: {e}",
@@ -289,5 +286,8 @@
  "Frappe({texte})": "输入({texte})",
  "image montrée au modèle": "图片已给模型看",
  "clic fait": "已点击",
- "frappe faite": "已输入"
+ "frappe faite": "已输入",
+ "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "附加文件（也可以将文件拖放到窗口中）",
+ "Fichiers à joindre": "要附加的文件",
+ "Déposez les fichiers pour les joindre à votre message": "松开鼠标即可将文件附加到您的消息"
 }

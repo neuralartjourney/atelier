@@ -103,7 +103,6 @@
  "Votre accord est demandé": "Потрібен ваш дозвіл",
  "Non, et dire quoi faire à la place": "Ні, і сказати, що зробити натомість",
  "↳ à suivre : {texte}": "↳ далі: {texte}",
- "Joindre une image": "Долучити зображення",
  "Répondez d'abord à la demande d'accord ci-dessus": "Спершу дайте відповідь на запит дозволу вище",
  "Tapez / pour les commandes.": "Введіть / для списку команд.",
  "Interrompre (Échap)": "Перервати (Esc)",
@@ -114,8 +113,6 @@
  "high · poussée": "high · поглиблене",
  "xhigh · maximale": "xhigh · максимальне",
  "Dossier de travail": "Робоча папка",
- "Image à montrer au modèle": "Зображення, яке треба показати моделі",
- "Images": "Зображення",
  "Dossier de l'image impossible à créer : {e}": "Не вдалося створити папку для зображення: {e}",
  "Fichier image impossible à créer : {e}": "Не вдалося створити файл зображення: {e}",
  "Écriture de l'image impossible : {e}": "Не вдалося записати зображення: {e}",
@@ -289,5 +286,8 @@
  "Frappe({texte})": "Введення({texte})",
  "image montrée au modèle": "зображення показано моделі",
  "clic fait": "клацання виконано",
- "frappe faite": "введення виконано"
+ "frappe faite": "введення виконано",
+ "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Прикріпити файли (їх також можна перетягнути у вікно)",
+ "Fichiers à joindre": "Файли для прикріплення",
+ "Déposez les fichiers pour les joindre à votre message": "Відпустіть файли, щоб прикріпити їх до повідомлення"
 }
