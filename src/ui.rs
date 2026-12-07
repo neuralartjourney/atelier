@@ -28,7 +28,7 @@ pub use gui::ouvrir as ouvrir_fenetre;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Les commandes « / », avec leur explication.
-pub const COMMANDES: [(&str, &str); 18] = [
+pub const COMMANDES: [(&str, &str); 19] = [
     ("/aide", tn!("les commandes et les touches")),
     ("/nouveau", tn!("repartir d'une conversation vide")),
     ("/reprendre", tn!("rouvrir une conversation passée")),
@@ -46,6 +46,7 @@ pub const COMMANDES: [(&str, &str); 18] = [
     ("/dossier", tn!("changer de dossier de travail")),
     ("/permissions", tn!("voir les règles d'accord en cours")),
     ("/reflexion", tn!("montrer ou cacher la réflexion du modèle")),
+    ("/langue", tn!("changer la langue de l'interface")),
     ("/quitter", tn!("fermer l'appli")),
 ];
 
@@ -131,7 +132,7 @@ fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>) {
             Cmd::Shell(commande) => {
                 agent.annule.store(false, Ordering::Relaxed);
                 let id = format!("direct-{}", agent.messages.len());
-                f.emettre(Ev::OutilDebut { id: id.clone(), resume: t!("Commande({c})", c = tronquer(&commande, 90)) });
+                f.emettre(Ev::OutilDebut { id: id.clone(), resume: t!("Commande({commande})", commande = tronquer(&commande, 90)) });
                 let s = tools::lancer_commande(&agent.cfg, &commande, None, &agent.annule);
                 f.emettre(Ev::OutilFin { id, ok: !s.erreur, apercu: s.apercu.clone(), vue: Vue::Rien });
                 f.emettre(Ev::Info(tools::tronquer_milieu(&s.texte, 4000)));
@@ -591,9 +592,9 @@ impl App {
             match m.get("role").and_then(Value::as_str) {
                 Some("user") => {
                     let t = session::texte_de(&m["content"]);
-                    if t.starts_with("[Résumé automatique") {
+                    if t.starts_with("[Résumé automatique") || t.starts_with(crate::agent::entete_resume()) {
                         self.info(t!("Début de conversation résumé (les échanges d'origine sont archivés)."));
-                    } else if !t.starts_with("[Rappel automatique]") {
+                    } else if !t.starts_with("[Rappel automatique]") && !t.starts_with(crate::agent::entete_rappel()) {
                         self.ajouter(Bloc::Personne(t));
                     }
                 }
@@ -731,6 +732,19 @@ impl App {
                     self.occuper(t!("Résumé de la conversation"));
                     self.annule.store(false, Ordering::Relaxed);
                     let _ = self.tx_cmd.send(Cmd::Compacter);
+                }
+            }
+            "/langue" | "/lang" | "/language" => {
+                let demande = crate::langue::normaliser(reste);
+                let liste = crate::langue::disponibles().iter().map(|(c, n)| format!("{c} ({n})")).collect::<Vec<_>>().join(", ");
+                if demande.is_empty() {
+                    self.info(t!("Langue actuelle : {code}. Langues disponibles : {liste} (exemple : /langue en).", code = crate::langue::code(), liste = liste));
+                } else if crate::langue::connue(&demande) {
+                    crate::langue::choisir(&demande);
+                    crate::config::retenir_langue(&demande);
+                    self.info(t!("Langue de l'interface : {code}. Les consignes données au modèle et les polices suivront au prochain lancement d'Atelier.", code = demande));
+                } else {
+                    self.info(t!("La langue « {code} » n'est pas disponible. Langues disponibles : {liste}.", code = demande, liste = liste));
                 }
             }
             "/effort" | "/reflechir" => match normaliser_effort(reste) {

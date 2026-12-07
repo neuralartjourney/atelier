@@ -33,14 +33,6 @@ pub fn tr(fr: &'static str) -> &'static str {
     }
 }
 
-/// Le texte dans la langue choisie, ou le texte donné s'il n'est pas connu (pour un texte qui n'est pas écrit en dur).
-pub fn tr_libre(fr: &str) -> String {
-    match ETAT.read() {
-        Ok(etat) => etat.as_ref().and_then(|e| e.dico.get(fr).copied()).unwrap_or(fr).to_string(),
-        Err(_) => fr.to_string(),
-    }
-}
-
 /// Traduit un texte écrit en dur. Avec des valeurs, chaque « {nom} » du texte est remplacé :
 /// `t!("Bonjour {nom}", nom = prenom)`. Sans valeur le résultat est un `&'static str`, sinon une `String`.
 #[macro_export]
@@ -53,6 +45,15 @@ macro_rules! t {
         $( texte = texte.replace(concat!("{", stringify!($cle), "}"), &($val).to_string()); )+
         texte
     }};
+}
+
+/// Comme `t!`, pour un texte destiné au modèle (consigne, description d'outil, résultat d'outil) et non à la
+/// personne. Les dictionnaires autres que l'anglais peuvent ne pas les traduire : ils retombent alors sur l'anglais.
+#[macro_export]
+macro_rules! tm {
+    ($($tout:tt)*) => {
+        $crate::t!($($tout)*)
+    };
 }
 
 /// Note un texte à traduire là où `t!` ne peut pas servir (une constante, un tableau de constantes) : le texte

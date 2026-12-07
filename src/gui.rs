@@ -146,6 +146,20 @@ fn polices(ctx: &egui::Context) {
             f.families.entry(famille).or_default().push("symboles".to_string());
         }
     }
+    // Les écritures d'Asie manquent aux polices ci-dessus : la police de Windows qui les porte est ajoutée en
+    // secours quand l'interface est dans une de ces langues.
+    let secours: &[&str] = match crate::langue::code().as_str() {
+        "zh" => &["msyh.ttc", "simsun.ttc"],
+        "ja" => &["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc"],
+        "ko" => &["malgun.ttf"],
+        _ => &[],
+    };
+    if let Some(octets) = secours.iter().find_map(|fichier| std::fs::read(format!("{dossier}\\{fichier}")).ok()) {
+        f.font_data.insert("asie".to_string(), Arc::new(egui::FontData::from_owned(octets)));
+        for famille in [egui::FontFamily::Proportional, egui::FontFamily::Monospace, egui::FontFamily::Name("gras".into())] {
+            f.families.entry(famille).or_default().push("asie".to_string());
+        }
+    }
     ctx.set_fonts(f);
 }
 

@@ -127,6 +127,24 @@ pub fn retenir_dossier(dossier: &Path) {
     }
 }
 
+/// Retient la langue choisie dans les réglages de l'appli (« language »), sans toucher aux autres réglages.
+pub fn retenir_langue(code: &str) {
+    let dossier = dossier_appli();
+    let fichier = dossier.join("settings.json");
+    let mut reglages = match lire_json(&fichier) {
+        Some(v) if v.is_object() => v,
+        // Un fichier de réglages illisible n'est pas écrasé.
+        _ if fichier.exists() => return,
+        _ => serde_json::json!({}),
+    };
+    reglages["language"] = Value::String(code.to_string());
+    if std::fs::create_dir_all(&dossier).is_ok() {
+        if let Ok(texte) = serde_json::to_string_pretty(&reglages) {
+            let _ = std::fs::write(fichier, texte);
+        }
+    }
+}
+
 pub fn normaliser_effort(texte: &str) -> Option<String> {
     // Les mots des autres outils sont ramenés aux quatre niveaux de Qwen4.
     let t = texte.trim().to_lowercase();

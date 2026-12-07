@@ -17,6 +17,16 @@ pub const RESERVE_RESUME: u64 = 13_000;
 /// Place gardée pour la réponse du modèle, au plus (20000 jetons).
 pub const RESERVE_REPONSE_MAX: u64 = 20_000;
 
+/// Le début du message qui remplace la conversation après un résumé. L'écran le reconnaît à ce début.
+pub fn entete_resume() -> &'static str {
+    tm!("[Résumé automatique de la conversation jusqu'ici. Les échanges d'origine ont été retirés pour libérer de la mémoire.]")
+}
+
+/// Le début du rappel glissé dans la conversation quand le modèle n'a rien répondu. L'écran le reconnaît à ce début.
+pub fn entete_rappel() -> &'static str {
+    tm!("[Rappel automatique]")
+}
+
 /// Le nombre de jetons à partir duquel la conversation est résumée d'office.
 /// La règle : mémoire du modèle, moins la place de la réponse (20000 au plus), moins 13000 ;
 /// un pourcentage réglé peut l'abaisser.
@@ -80,11 +90,11 @@ pub struct Agent {
 }
 
 fn consigne_resume() -> &'static str {
-    t!("[RÉSUMÉ DEMANDÉ] La mémoire de cette conversation est presque pleine. Tout ce qui précède va être remplacé par le texte que vous écrivez maintenant : n'appelez aucun outil. Rédigez une note de passation factuelle qui permette de reprendre le travail sans rien redemander, avec ces rubriques :\n1. La demande de la personne et son but, avec ses mots quand ils comptent.\n2. Ce qui a été fait, dans l'ordre, et le résultat de chaque étape.\n3. Les fichiers, dossiers, commandes et valeurs qui comptent, avec leurs noms exacts.\n4. Les décisions prises et pourquoi.\n5. Les erreurs rencontrées et comment elles ont été réglées, ou non.\n6. Les consignes et préférences de la personne.\n7. Le travail en cours et la prochaine étape.\nN'écrivez que ce qui s'est vraiment passé.")
+    tm!("[RÉSUMÉ DEMANDÉ] La mémoire de cette conversation est presque pleine. Tout ce qui précède va être remplacé par le texte que vous écrivez maintenant : n'appelez aucun outil. Rédigez une note de passation factuelle qui permette de reprendre le travail sans rien redemander, avec ces rubriques :\n1. La demande de la personne et son but, avec ses mots quand ils comptent.\n2. Ce qui a été fait, dans l'ordre, et le résultat de chaque étape.\n3. Les fichiers, dossiers, commandes et valeurs qui comptent, avec leurs noms exacts.\n4. Les décisions prises et pourquoi.\n5. Les erreurs rencontrées et comment elles ont été réglées, ou non.\n6. Les consignes et préférences de la personne.\n7. Le travail en cours et la prochaine étape.\nN'écrivez que ce qui s'est vraiment passé.")
 }
 
 fn consigne_assistant() -> &'static str {
-    t!("Vous êtes un assistant secondaire. On vous confie une seule tâche, décrite dans le message qui suit. Faites-la avec vos outils, sans poser de question, puis terminez par un compte rendu court et précis : ce que vous avez trouvé ou fait, avec les chemins des fichiers et les numéros de ligne utiles. Votre compte rendu est la seule chose que votre commanditaire verra.")
+    tm!("Vous êtes un assistant secondaire. On vous confie une seule tâche, décrite dans le message qui suit. Faites-la avec vos outils, sans poser de question, puis terminez par un compte rendu court et précis : ce que vous avez trouvé ou fait, avec les chemins des fichiers et les numéros de ligne utiles. Votre compte rendu est la seule chose que votre commanditaire verra.")
 }
 
 fn lire_memoire(chemin: &Path) -> Option<String> {
@@ -120,7 +130,7 @@ pub fn consignes(cfg: &Config, memoire: &[PathBuf]) -> String {
         return s.clone();
     }
     let git = cfg.cwd.join(".git").exists();
-    let mut t = t!(
+    let mut t = tm!(
         "Vous êtes Atelier, un assistant de programmation qui travaille dans le terminal de la personne, directement sur son ordinateur. Vous l'aidez à comprendre, écrire, corriger et faire tourner du code et des fichiers, à l'aide de vos outils.\n\n\
 # Façon de travailler\n\
 - Vérifiez avant d'affirmer : lisez les fichiers et lancez les commandes plutôt que de supposer.\n\
@@ -146,16 +156,16 @@ pub fn consignes(cfg: &Config, memoire: &[PathBuf]) -> String {
 - Date : {date}\n",
         systeme = if cfg!(windows) { "Windows" } else { std::env::consts::OS },
         shell = if cfg!(windows) { "PowerShell" } else { "sh" },
-        git = if git { t!("oui") } else { t!("non") },
+        git = if git { tm!("oui") } else { tm!("non") },
         date = chrono::Local::now().format("%Y-%m-%d"),
         dossier = cfg.cwd.display(),
     );
     for d in &cfg.extra_dirs {
-        t.push_str(&t!("- Autre dossier autorisé : {dossier}\n", dossier = d.display()));
+        t.push_str(&tm!("- Autre dossier autorisé : {dossier}\n", dossier = d.display()));
     }
     for f in memoire {
         if let Some(contenu) = lire_memoire(f) {
-            t.push_str(&t!(
+            t.push_str(&tm!(
                 "\n# Consignes de la personne ({fichier})\nElles passent avant les règles générales ci-dessus.\n\n{contenu}\n",
                 fichier = f.display(),
                 contenu = contenu
@@ -219,7 +229,7 @@ fn raccourcir_pour_resume(messages: &[Value]) -> Vec<Value> {
 }
 
 fn texte_archive(messages: &[Value]) -> String {
-    let mut t = String::from(t!("# Historique complet de la conversation avant résumé\n"));
+    let mut t = String::from(tm!("# Historique complet de la conversation avant résumé\n"));
     for m in messages {
         let role = m.get("role").and_then(Value::as_str).unwrap_or("?");
         t.push_str(&format!("\n## {role}\n"));
@@ -227,7 +237,7 @@ fn texte_archive(messages: &[Value]) -> String {
         t.push('\n');
         if let Some(appels) = m.get("tool_calls").and_then(Value::as_array) {
             for a in appels {
-                t.push_str(&t!(
+                t.push_str(&tm!(
                     "[appel {nom} {arguments}]\n",
                     nom = a.pointer("/function/name").and_then(Value::as_str).unwrap_or(""),
                     arguments = a.pointer("/function/arguments").and_then(Value::as_str).unwrap_or("")
@@ -292,7 +302,7 @@ impl Agent {
     }
 
     fn corps(&self, messages: &[Value], profondeur: u8) -> Value {
-        let systeme = if profondeur == 0 { self.systeme.clone() } else { format!("{}\n\n{}", consigne_assistant(), t!("Dossier de travail : {dossier}. Les commandes de Shell sont du PowerShell. Répondez en français.", dossier = self.cfg.cwd.display())) };
+        let systeme = if profondeur == 0 { self.systeme.clone() } else { format!("{}\n\n{}", consigne_assistant(), tm!("Dossier de travail : {dossier}. Les commandes de Shell sont du PowerShell. Répondez en français.", dossier = self.cfg.cwd.display())) };
         let mut tout = vec![json!({"role": "system", "content": systeme})];
         tout.extend(messages.iter().cloned());
         let mut corps = json!({
@@ -386,7 +396,7 @@ impl Agent {
                 let brut = if a.arguments.trim().is_empty() { "{}" } else { a.arguments.as_str() };
                 match serde_json::from_str::<Value>(brut) {
                     Ok(v) if v.is_object() => appels.push((a.id.clone(), nom, v, None)),
-                    _ => appels.push((a.id.clone(), nom, json!({}), Some(t!(
+                    _ => appels.push((a.id.clone(), nom, json!({}), Some(tm!(
                         "Les arguments de l'appel ne sont pas un objet JSON valide et n'ont pas pu être lus. Recommencez l'appel avec des arguments corrects. Reçu : {recu}",
                         recu = a.arguments.chars().take(300).collect::<String>()
                     )))),
@@ -409,7 +419,7 @@ impl Agent {
                 if rep.texte.trim().is_empty() && rep.fin != "length" && !relance_vide {
                     // Le modèle a réfléchi sans rien dire : une seule relance.
                     relance_vide = true;
-                    messages.push(json!({"role": "user", "content": "[Rappel automatique] Votre dernière réponse était vide. Donnez votre réponse à la personne, ou poursuivez le travail avec vos outils."}));
+                    messages.push(json!({"role": "user", "content": format!("{} {}", entete_rappel(), tm!("Votre dernière réponse était vide. Donnez votre réponse à la personne, ou poursuivez le travail avec vos outils."))}));
                     continue;
                 }
                 return Ok(rep.texte);
@@ -426,9 +436,9 @@ impl Agent {
                 let sortie = if let Some(m) = illisible {
                     Sortie::echec(m)
                 } else if refuse {
-                    Sortie::echec(t!("Non exécuté : la personne a refusé l'action précédente."))
+                    Sortie::echec(tm!("Non exécuté : la personne a refusé l'action précédente."))
                 } else if self.annule() {
-                    Sortie::echec(t!("Non exécuté : la personne a interrompu le travail."))
+                    Sortie::echec(tm!("Non exécuté : la personne a interrompu le travail."))
                 } else {
                     let (s, non) = self.appeler(&nom, &args, &resume, f, profondeur);
                     refuse = non;
@@ -478,7 +488,7 @@ impl Agent {
                 };
                 let decision = f.demander(Demande { resume: resume.to_string(), detail, vue, toujours: toujours.as_ref().map(|(l, _)| l.clone()) });
                 match decision {
-                    Decision::Non => return (Sortie::echec(t!("La personne a refusé cette action. Ne la retentez pas : attendez ses consignes.")), true),
+                    Decision::Non => return (Sortie::echec(tm!("La personne a refusé cette action. Ne la retentez pas : attendez ses consignes.")), true),
                     Decision::OuiToujours => {
                         if let Some((_, t)) = &toujours {
                             self.perms.lock().unwrap().retenir(t);
@@ -491,7 +501,7 @@ impl Agent {
         }
         if nom == "Agent" {
             if profondeur > 0 {
-                return (Sortie::echec(t!("Un assistant secondaire ne peut pas en lancer un autre.")), false);
+                return (Sortie::echec(tm!("Un assistant secondaire ne peut pas en lancer un autre.")), false);
             }
             return (self.assistant_secondaire(args, f), false);
         }
@@ -500,7 +510,7 @@ impl Agent {
 
     fn assistant_secondaire(&mut self, args: &Value, f: &mut dyn Facade) -> Sortie {
         let Some(consigne) = args.get("prompt").and_then(Value::as_str).filter(|p| !p.trim().is_empty()) else {
-            return Sortie::echec(t!("Il manque prompt (la consigne de l'assistant secondaire)."));
+            return Sortie::echec(tm!("Il manque prompt (la consigne de l'assistant secondaire)."));
         };
         let mut messages = vec![json!({"role": "user", "content": consigne})];
         match self.boucle(&mut messages, f, 1) {
@@ -509,8 +519,8 @@ impl Agent {
                 let apercu = if appels > 1 { t!("terminé, {appels} actions", appels = appels) } else { t!("terminé, {appels} action", appels = appels) };
                 Sortie { texte, erreur: false, apercu, vue: Vue::Rien }
             }
-            Ok(_) => Sortie::echec(t!("L'assistant secondaire n'a rien répondu.")),
-            Err(e) => Sortie::echec(t!("L'assistant secondaire s'est arrêté : {e}", e = e)),
+            Ok(_) => Sortie::echec(tm!("L'assistant secondaire n'a rien répondu.")),
+            Err(e) => Sortie::echec(tm!("L'assistant secondaire s'est arrêté : {e}", e = e)),
         }
     }
 
@@ -565,12 +575,12 @@ impl Agent {
             }
         };
 
-        let mut texte = format!("[Résumé automatique de la conversation jusqu'ici. Les échanges d'origine ont été retirés pour libérer de la mémoire.]\n\n{}", resume.trim());
+        let mut texte = format!("{}\n\n{}", entete_resume(), resume.trim());
         if archive_ok {
-            texte.push_str(&t!("\n\n[L'historique complet est dans le fichier {fichier} : le lire avec Read si un détail manque.]", fichier = archive.display()));
+            texte.push_str(&tm!("\n\n[L'historique complet est dans le fichier {fichier} : le lire avec Read si un détail manque.]", fichier = archive.display()));
         }
         if en_cours {
-            texte.push_str(t!("\n\n[Reprenez le travail là où il en était, sans redemander ce qui est déjà dit ci-dessus.]"));
+            texte.push_str(tm!("\n\n[Reprenez le travail là où il en était, sans redemander ce qui est déjà dit ci-dessus.]"));
         }
         messages.clear();
         messages.push(json!({"role": "user", "content": texte}));

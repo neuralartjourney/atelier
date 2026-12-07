@@ -5,7 +5,7 @@
                                                et les traductions qui ont perdu un « {nom} »
     python outils/textes.py manquants en       écrit sur la sortie les textes sans traduction en anglais
 
-Un texte à traduire est un littéral passé à t!(…) ou tn!(…) dans src/. La clé d'un dictionnaire est ce texte
+Un texte à traduire est un littéral passé à t!(…), tn!(…) ou tm!(…) dans src/ (tm! : texte destiné au modèle). La clé d'un dictionnaire est ce texte
 français, exactement.
 """
 
@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent.parent
-MARQUE = re.compile(r"\bt[n]?!\(\s*\"")
+MARQUE = re.compile(r"\bt([nm]?)!\(\s*\"")
 TROU = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
 ECHAPPEMENTS = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "\\": "\\", '"': '"', "'": "'"}
 
@@ -49,13 +49,16 @@ def lire_litteral(source: str, debut: int) -> str:
     return "".join(morceaux)
 
 
-def textes_du_code() -> list[str]:
-    vus: dict[str, None] = {}
+def textes_du_code(pour_le_modele: bool | None = None) -> list[str]:
+    """Les textes à traduire. pour_le_modele : None pour tous, True pour ceux marqués tm! seulement (destinés au
+    modèle), False pour ceux que la personne voit (un texte marqué des deux façons compte comme vu)."""
+    vus: dict[str, bool] = {}
     for fichier in sorted((RACINE / "src").glob("*.rs")):
         source = fichier.read_text(encoding="utf-8")
         for marque in MARQUE.finditer(source):
-            vus.setdefault(lire_litteral(source, marque.end()), None)
-    return list(vus)
+            texte = lire_litteral(source, marque.end())
+            vus[texte] = vus.get(texte, True) and marque.group(1) == "m"
+    return [t for t, modele in vus.items() if pour_le_modele is None or modele == pour_le_modele]
 
 
 def dictionnaires() -> dict[str, dict[str, str]]:
@@ -75,6 +78,9 @@ def main() -> int:
         print(f"{len(textes)} textes dans {sortie.relative_to(RACINE)}")
         return 0
     if commande == "manquants":
+        # L'anglais traduit tout ; les autres langues peuvent laisser à l'anglais les textes destinés au modèle.
+        if sys.argv[2] != "en" and "--tout" not in sys.argv:
+            textes = textes_du_code(pour_le_modele=False)
         dico = dictionnaires().get(sys.argv[2], {})
         sys.stdout.reconfigure(encoding="utf-8")
         print(json.dumps({t: "" for t in textes if not dico.get(t)}, ensure_ascii=False, indent=1))
@@ -85,7 +91,9 @@ def main() -> int:
         manquants = [t for t in textes if not dico.get(t)]
         en_trop = [t for t in dico if t not in connus]
         troues = [t for t, v in dico.items() if v and set(TROU.findall(t)) - set(TROU.findall(v))]
-        print(f"{langue} : {len(textes) - len(manquants)} sur {len(textes)} traduits, {len(en_trop)} en trop, {len(troues)} avec un trou perdu")
+        vus = textes_du_code(pour_le_modele=False)
+        vus_manquants = [t for t in vus if not dico.get(t)]
+        print(f"{langue} : interface {len(vus) - len(vus_manquants)} sur {len(vus)}, tout {len(textes) - len(manquants)} sur {len(textes)}, {len(en_trop)} en trop, {len(troues)} avec un trou perdu")
         for t in troues:
             print(f"   trou perdu : {t[:90]!r}")
         faute = faute or bool(troues)
