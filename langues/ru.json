@@ -50,7 +50,6 @@
  "∴ A réfléchi {s} s": "∴ Размышление: {s} с",
  "∴ Réflexion en cours, {s} s": "∴ Идёт размышление, {s} с",
  "  (Ctrl+O pour la lire)": "  (Ctrl+O, чтобы прочитать)",
- "Vous pouvez déjà écrire la suite : elle partira à la fin du travail": "Можно уже писать следующий запрос: он уйдёт, когда работа закончится",
  "Tapez le numéro de la conversation à reprendre": "Введите номер беседы, которую нужно продолжить",
  "Écrivez votre demande…  ( / pour les commandes )": "Напишите ваш запрос…  ( / для команд )",
  "  … {n} lignes de plus": "  … ещё строк: {n}",
@@ -289,5 +288,7 @@
  "frappe faite": "ввод выполнен",
  "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Прикрепить файлы (их можно также перетащить в окно)",
  "Fichiers à joindre": "Файлы для прикрепления",
- "Déposez les fichiers pour les joindre à votre message": "Отпустите файлы, чтобы прикрепить их к сообщению"
+ "Déposez les fichiers pour les joindre à votre message": "Отпустите файлы, чтобы прикрепить их к сообщению",
+ "Écrivez au modèle : il lira votre message à la prochaine étape": "Напишите модели: она прочитает сообщение на следующем шаге",
+ "Le modèle lira votre message à la prochaine étape": "Модель прочитает ваше сообщение на следующем шаге"
 }

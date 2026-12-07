@@ -259,6 +259,8 @@ pub struct App {
     historique: Vec<String>,
     pos_historique: Option<usize>,
     file: VecDeque<String>,
+    /// Les messages écrits pendant le travail, que le modèle lit entre deux étapes (partagée avec lui).
+    suite: Arc<Mutex<VecDeque<String>>>,
     defilement: usize,
     occupe: bool,
     debut_tour: Instant,
@@ -289,6 +291,7 @@ impl App {
         let agent = Agent::nouveau(cfg.clone());
         let perms = agent.perms.clone();
         let annule = agent.annule.clone();
+        let suite = agent.suite.clone();
         let (tx_cmd, rx_cmd) = mpsc::channel();
         let (tx_msg, rx_msg) = mpsc::channel();
         let tx = tx_msg.clone();
@@ -300,6 +303,7 @@ impl App {
             historique: Vec::new(),
             pos_historique: None,
             file: VecDeque::new(),
+            suite,
             defilement: 0,
             occupe: false,
             debut_tour: Instant::now(),
@@ -579,7 +583,16 @@ impl App {
                 self.finir_reflexion();
                 self.occupe = false;
                 self.activite.clear();
-                if let Some(suivant) = self.file.pop_front() {
+                // Ce que la personne a écrit pendant le travail et que le modèle n'a pas eu le temps de lire part
+                // maintenant (ces messages sont déjà affichés).
+                let restes: Vec<String> = self.suite.lock().unwrap().drain(..).collect();
+                if !restes.is_empty() {
+                    self.occupe = true;
+                    self.debut_tour = Instant::now();
+                    self.activite = t!("En attente du modèle").to_string();
+                    self.annule.store(false, Ordering::Relaxed);
+                    let _ = self.tx_cmd.send(Cmd::Tour(restes.join("\n\n")));
+                } else if let Some(suivant) = self.file.pop_front() {
                     self.envoyer(suivant);
                 }
             }
@@ -666,7 +679,17 @@ impl App {
             return;
         }
         if self.occupe {
-            self.file.push_back(texte);
+            if let Some(note) = texte.strip_prefix('#') {
+                self.noter_memoire(note.trim());
+            } else if texte.starts_with('!') {
+                // Une commande à lancer soi-même attend la fin du travail en cours.
+                self.file.push_back(texte);
+            } else {
+                // Le modèle lira ce message entre deux étapes de son travail, sans attendre la fin.
+                self.ajouter(Bloc::Personne(texte.clone()));
+                self.suite.lock().unwrap().push_back(texte);
+                self.note = Some((t!("Le modèle lira votre message à la prochaine étape").to_string(), Instant::now()));
+            }
             return;
         }
         if self.en_demarrage() && !self.pret() && !texte.starts_with('!') && !texte.starts_with('#') {
@@ -1421,15 +1444,23 @@ mod essais {
     }
 
     #[test]
-    fn une_demande_pendant_le_travail_attend_son_tour() {
+    fn un_message_pendant_le_travail_va_au_modele_sans_attendre_la_fin() {
         let mut app = appli();
         app.occupe = true;
         taper(&mut app, "ensuite fais les tests");
         touche(&mut app, KeyCode::Enter);
+        // Le message est affiché tout de suite et attend dans la file que le modèle lit entre deux étapes.
+        assert_eq!(app.suite.lock().unwrap().len(), 1);
+        assert!(app.file.is_empty());
+        assert!(matches!(app.blocs.last().map(|e| &e.bloc), Some(Bloc::Personne(t)) if t == "ensuite fais les tests"));
+        // Une commande à lancer soi-même attend, elle, la fin du travail ; Échap interrompt et la retire.
+        taper(&mut app, "!dir");
+        touche(&mut app, KeyCode::Enter);
         assert_eq!(app.file.len(), 1);
-        // Échap interrompt et vide la file.
         touche(&mut app, KeyCode::Esc);
         assert!(app.file.is_empty());
         assert!(app.annule.load(Ordering::Relaxed));
+        // Le message écrit au modèle n'est pas perdu par l'interruption : il partira à la fin du tour.
+        assert_eq!(app.suite.lock().unwrap().len(), 1);
     }
 }

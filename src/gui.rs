@@ -819,7 +819,7 @@ impl Fenetre {
                         let invite = if self.app.accord.is_some() {
                             t!("Répondez d'abord à la demande d'accord ci-dessus")
                         } else if self.app.occupe {
-                            t!("Vous pouvez déjà écrire la suite : elle partira à la fin du travail")
+                            t!("Écrivez au modèle : il lira votre message à la prochaine étape")
                         } else if self.app.reprise.is_some() {
                             t!("Tapez le numéro de la conversation à reprendre")
                         } else {

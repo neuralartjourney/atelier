@@ -50,7 +50,6 @@
  "∴ A réfléchi {s} s": "∴ {s} 秒考えました",
  "∴ Réflexion en cours, {s} s": "∴ 思考中 {s} 秒",
  "  (Ctrl+O pour la lire)": "  （Ctrl+O で表示）",
- "Vous pouvez déjà écrire la suite : elle partira à la fin du travail": "続きはもう入力できます。作業が終わると送信されます",
  "Tapez le numéro de la conversation à reprendre": "再開する会話の番号を入力してください",
  "Écrivez votre demande…  ( / pour les commandes )": "依頼を入力してください…  ( / でコマンド )",
  "  … {n} lignes de plus": "  … あと {n} 行",
@@ -289,5 +288,7 @@
  "frappe faite": "入力しました",
  "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "ファイルを添付（ウィンドウにドロップすることもできます）",
  "Fichiers à joindre": "添付するファイル",
- "Déposez les fichiers pour les joindre à votre message": "ファイルをドロップするとメッセージに添付されます"
+ "Déposez les fichiers pour les joindre à votre message": "ファイルをドロップするとメッセージに添付されます",
+ "Écrivez au modèle : il lira votre message à la prochaine étape": "モデルに書き込めます。次のステップでメッセージを読みます",
+ "Le modèle lira votre message à la prochaine étape": "モデルは次のステップでメッセージを読みます"
 }

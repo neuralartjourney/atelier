@@ -22,3 +22,24 @@ fn seuil_du_resume_automatique() {
     cfg.max_context = 32_768;
     assert_eq!(seuil_compactage(&cfg), 16_384);
 }
+
+#[test]
+fn un_message_ecrit_pendant_le_travail_entre_dans_la_conversation() {
+    // Les données de l'essai vont dans le dossier des essais, pas dans celui de la personne.
+    let dossier = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("essais").join("suite");
+    std::env::set_var("ATELIER_HOME", &dossier);
+    let mut agent = Agent::nouveau(Config::defaut(std::path::PathBuf::from(".")));
+    let mut messages = vec![json!({"role": "user", "content": "Première demande"})];
+    // Rien n'attend : rien ne change.
+    assert!(!agent.glisser(&mut messages));
+    assert_eq!(messages.len(), 1);
+    // La personne écrit deux fois pendant le travail : les deux messages entrent dans l'ordre, et la file se vide.
+    agent.suite.lock().unwrap().push_back("Attends, prends plutôt le fichier B".to_string());
+    agent.suite.lock().unwrap().push_back("Et réponds en anglais".to_string());
+    assert!(agent.glisser(&mut messages));
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1]["role"], "user");
+    assert_eq!(messages[1]["content"], "Attends, prends plutôt le fichier B");
+    assert_eq!(messages[2]["content"], "Et réponds en anglais");
+    assert!(agent.suite.lock().unwrap().is_empty());
+}

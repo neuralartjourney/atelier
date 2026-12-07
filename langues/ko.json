@@ -50,7 +50,6 @@
  "∴ A réfléchi {s} s": "∴ {s}초 동안 생각함",
  "∴ Réflexion en cours, {s} s": "∴ 생각하는 중, {s}초",
  "  (Ctrl+O pour la lire)": "  (Ctrl+O로 보기)",
- "Vous pouvez déjà écrire la suite : elle partira à la fin du travail": "다음 내용을 지금 써도 됩니다. 작업이 끝나면 전송됩니다",
  "Tapez le numéro de la conversation à reprendre": "다시 열 대화의 번호를 입력하세요",
  "Écrivez votre demande…  ( / pour les commandes )": "요청을 입력하세요…  ( / 로 명령 보기 )",
  "  … {n} lignes de plus": "  … {n}줄 더 있음",
@@ -289,5 +288,7 @@
  "frappe faite": "입력 완료",
  "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "파일 첨부(창에 끌어다 놓을 수도 있습니다)",
  "Fichiers à joindre": "첨부할 파일",
- "Déposez les fichiers pour les joindre à votre message": "파일을 놓으면 메시지에 첨부됩니다"
+ "Déposez les fichiers pour les joindre à votre message": "파일을 놓으면 메시지에 첨부됩니다",
+ "Écrivez au modèle : il lira votre message à la prochaine étape": "모델에게 메시지를 쓰세요. 다음 단계에서 읽습니다",
+ "Le modèle lira votre message à la prochaine étape": "모델이 다음 단계에서 메시지를 읽습니다"
 }

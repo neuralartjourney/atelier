@@ -50,7 +50,6 @@
  "∴ A réfléchi {s} s": "∴ Heeft {s} s nagedacht",
  "∴ Réflexion en cours, {s} s": "∴ Denkt na, {s} s",
  "  (Ctrl+O pour la lire)": "  (Ctrl+O om het te lezen)",
- "Vous pouvez déjà écrire la suite : elle partira à la fin du travail": "U kunt het vervolg al typen: het wordt verzonden zodra het werk klaar is",
  "Tapez le numéro de la conversation à reprendre": "Typ het nummer van het gesprek dat u wilt hervatten",
  "Écrivez votre demande…  ( / pour les commandes )": "Typ uw verzoek…  ( / voor de opdrachten )",
  "  … {n} lignes de plus": "  … nog {n} regels",
@@ -289,5 +288,7 @@
  "frappe faite": "getypt",
  "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Bestanden bijvoegen (u kunt ze ook in het venster neerzetten)",
  "Fichiers à joindre": "Bij te voegen bestanden",
- "Déposez les fichiers pour les joindre à votre message": "Zet de bestanden hier neer om ze aan uw bericht toe te voegen"
+ "Déposez les fichiers pour les joindre à votre message": "Zet de bestanden hier neer om ze aan uw bericht toe te voegen",
+ "Écrivez au modèle : il lira votre message à la prochaine étape": "Schrijf naar het model: het leest uw bericht bij de volgende stap",
+ "Le modèle lira votre message à la prochaine étape": "Het model leest uw bericht bij de volgende stap"
 }

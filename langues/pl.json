@@ -50,7 +50,6 @@
  "∴ A réfléchi {s} s": "∴ Myślał przez {s} s",
  "∴ Réflexion en cours, {s} s": "∴ Myśli, {s} s",
  "  (Ctrl+O pour la lire)": "  (Ctrl+O, aby przeczytać)",
- "Vous pouvez déjà écrire la suite : elle partira à la fin du travail": "Możesz już pisać dalej: wiadomość zostanie wysłana po zakończeniu pracy",
  "Tapez le numéro de la conversation à reprendre": "Wpisz numer rozmowy, którą chcesz wznowić",
  "Écrivez votre demande…  ( / pour les commandes )": "Napisz, czego potrzebujesz…  ( / pokazuje polecenia )",
  "  … {n} lignes de plus": "  … jeszcze wierszy: {n}",
@@ -289,5 +288,7 @@
  "frappe faite": "wpisano",
  "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Dołącz pliki (możesz też upuścić je w oknie)",
  "Fichiers à joindre": "Pliki do dołączenia",
- "Déposez les fichiers pour les joindre à votre message": "Upuść pliki, aby dołączyć je do wiadomości"
+ "Déposez les fichiers pour les joindre à votre message": "Upuść pliki, aby dołączyć je do wiadomości",
+ "Écrivez au modèle : il lira votre message à la prochaine étape": "Napisz do modelu: przeczyta wiadomość przy następnym kroku",
+ "Le modèle lira votre message à la prochaine étape": "Model przeczyta wiadomość przy następnym kroku"
 }

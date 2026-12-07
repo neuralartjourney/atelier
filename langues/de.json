@@ -50,7 +50,6 @@
  "∴ A réfléchi {s} s": "∴ Hat {s} s nachgedacht",
  "∴ Réflexion en cours, {s} s": "∴ Denkt nach, {s} s",
  "  (Ctrl+O pour la lire)": "  (Strg+O zum Lesen)",
- "Vous pouvez déjà écrire la suite : elle partira à la fin du travail": "Sie können schon weiterschreiben: Es wird nach Abschluss der Arbeit gesendet",
  "Tapez le numéro de la conversation à reprendre": "Geben Sie die Nummer der Unterhaltung ein, die Sie fortsetzen möchten",
  "Écrivez votre demande…  ( / pour les commandes )": "Schreiben Sie Ihre Anfrage…  ( / für Befehle )",
  "  … {n} lignes de plus": "  … {n} weitere Zeilen",
@@ -289,5 +288,7 @@
  "frappe faite": "Tastatureingabe ausgeführt",
  "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Dateien anhängen (Sie können sie auch im Fenster ablegen)",
  "Fichiers à joindre": "Dateien zum Anhängen",
- "Déposez les fichiers pour les joindre à votre message": "Legen Sie die Dateien hier ab, um sie an Ihre Nachricht anzuhängen"
+ "Déposez les fichiers pour les joindre à votre message": "Legen Sie die Dateien hier ab, um sie an Ihre Nachricht anzuhängen",
+ "Écrivez au modèle : il lira votre message à la prochaine étape": "Schreiben Sie dem Modell: Es liest Ihre Nachricht beim nächsten Schritt",
+ "Le modèle lira votre message à la prochaine étape": "Das Modell liest Ihre Nachricht beim nächsten Schritt"
 }

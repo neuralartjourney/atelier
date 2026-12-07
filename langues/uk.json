@@ -50,7 +50,6 @@
  "∴ A réfléchi {s} s": "∴ Міркування: {s} с",
  "∴ Réflexion en cours, {s} s": "∴ Триває міркування, {s} с",
  "  (Ctrl+O pour la lire)": "  (Ctrl+O, щоб прочитати)",
- "Vous pouvez déjà écrire la suite : elle partira à la fin du travail": "Уже можна писати наступний запит: його буде надіслано, коли робота закінчиться",
  "Tapez le numéro de la conversation à reprendre": "Введіть номер розмови, яку треба продовжити",
  "Écrivez votre demande…  ( / pour les commandes )": "Напишіть свій запит…  ( / для команд )",
  "  … {n} lignes de plus": "  … ще рядків: {n}",
@@ -289,5 +288,7 @@
  "frappe faite": "введення виконано",
  "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Прикріпити файли (їх також можна перетягнути у вікно)",
  "Fichiers à joindre": "Файли для прикріплення",
- "Déposez les fichiers pour les joindre à votre message": "Відпустіть файли, щоб прикріпити їх до повідомлення"
+ "Déposez les fichiers pour les joindre à votre message": "Відпустіть файли, щоб прикріпити їх до повідомлення",
+ "Écrivez au modèle : il lira votre message à la prochaine étape": "Напишіть моделі: вона прочитає повідомлення на наступному кроці",
+ "Le modèle lira votre message à la prochaine étape": "Модель прочитає ваше повідомлення на наступному кроці"
 }

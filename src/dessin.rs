@@ -221,7 +221,7 @@ impl App {
         }
         if self.saisie.car.is_empty() {
             let invite = if self.occupe {
-                t!("Vous pouvez déjà écrire la suite : elle partira à la fin du travail")
+                t!("Écrivez au modèle : il lira votre message à la prochaine étape")
             } else if self.reprise.is_some() {
                 t!("Tapez le numéro de la conversation à reprendre")
             } else {

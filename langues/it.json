@@ -50,7 +50,6 @@
  "∴ A réfléchi {s} s": "∴ Ha ragionato per {s} s",
  "∴ Réflexion en cours, {s} s": "∴ Ragionamento in corso, {s} s",
  "  (Ctrl+O pour la lire)": "  (Ctrl+O per leggerlo)",
- "Vous pouvez déjà écrire la suite : elle partira à la fin du travail": "Puoi già scrivere il seguito: partirà alla fine del lavoro",
  "Tapez le numéro de la conversation à reprendre": "Digita il numero della conversazione da riprendere",
  "Écrivez votre demande…  ( / pour les commandes )": "Scrivi la tua richiesta…  ( / per i comandi )",
  "  … {n} lignes de plus": "  … altre {n} righe",
@@ -289,5 +288,7 @@
  "frappe faite": "digitazione eseguita",
  "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Allega file (puoi anche trascinarli nella finestra)",
  "Fichiers à joindre": "File da allegare",
- "Déposez les fichiers pour les joindre à votre message": "Rilascia i file per allegarli al messaggio"
+ "Déposez les fichiers pour les joindre à votre message": "Rilascia i file per allegarli al messaggio",
+ "Écrivez au modèle : il lira votre message à la prochaine étape": "Scrivi al modello: leggerà il tuo messaggio al prossimo passaggio",
+ "Le modèle lira votre message à la prochaine étape": "Il modello leggerà il tuo messaggio al prossimo passaggio"
 }

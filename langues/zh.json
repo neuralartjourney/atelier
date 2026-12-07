@@ -50,7 +50,6 @@
  "∴ A réfléchi {s} s": "∴ 已思考 {s} 秒",
  "∴ Réflexion en cours, {s} s": "∴ 正在思考，已 {s} 秒",
  "  (Ctrl+O pour la lire)": "  （按 Ctrl+O 查看）",
- "Vous pouvez déjà écrire la suite : elle partira à la fin du travail": "您现在就可以写下一条消息：它会在当前工作结束后发送",
  "Tapez le numéro de la conversation à reprendre": "输入要恢复的对话编号",
  "Écrivez votre demande…  ( / pour les commandes )": "输入您的请求…  ( / 查看命令 )",
  "  … {n} lignes de plus": "  … 还有 {n} 行",
@@ -289,5 +288,7 @@
  "frappe faite": "已输入",
  "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "附加文件（也可以将文件拖放到窗口中）",
  "Fichiers à joindre": "要附加的文件",
- "Déposez les fichiers pour les joindre à votre message": "松开鼠标即可将文件附加到您的消息"
+ "Déposez les fichiers pour les joindre à votre message": "松开鼠标即可将文件附加到您的消息",
+ "Écrivez au modèle : il lira votre message à la prochaine étape": "给模型留言：它会在下一步读取您的消息",
+ "Le modèle lira votre message à la prochaine étape": "模型会在下一步读取您的消息"
 }

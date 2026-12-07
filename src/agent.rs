@@ -104,6 +104,8 @@ pub struct Agent {
     pub etat: EtatOutils,
     pub perms: Arc<Mutex<Permissions>>,
     pub annule: Arc<AtomicBool>,
+    /// Les messages que la personne écrit pendant le travail : ils sont lus entre deux étapes, sans attendre la fin.
+    pub suite: Arc<Mutex<std::collections::VecDeque<String>>>,
     pub http: ureq::Agent,
     pub systeme: String,
     pub dernier_usage: Option<Usage>,
@@ -296,6 +298,7 @@ impl Agent {
             messages: Vec::new(),
             etat: EtatOutils::default(),
             annule: Arc::new(AtomicBool::new(false)),
+            suite: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             http: api::agent_http(Duration::from_secs(900)),
             systeme,
             dernier_usage: None,
@@ -460,6 +463,10 @@ impl Agent {
                     messages.push(json!({"role": "user", "content": format!("{} {}", entete_rappel(), tm!("Votre dernière réponse était vide. Donnez votre réponse à la personne, ou poursuivez le travail avec vos outils."))}));
                     continue;
                 }
+                if principal && self.glisser(messages) {
+                    // La personne a écrit pendant le travail : son message est lu avant de s'arrêter.
+                    continue;
+                }
                 return Ok(rep.texte);
             }
 
@@ -497,6 +504,10 @@ impl Agent {
                     {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{code}")}}
                 ]}));
             }
+            if principal && !refuse {
+                // Entre deux étapes : ce que la personne a écrit pendant le travail entre dans la conversation.
+                self.glisser(messages);
+            }
             if refuse {
                 return Ok(String::new());
             }
@@ -505,6 +516,15 @@ impl Agent {
             }
         }
         Err(t!("Arrêt après {n} allers-retours avec le modèle (limite de sécurité). Écrivez « continue » pour poursuivre.", n = self.cfg.max_turns))
+    }
+
+    /// Ajoute à la conversation les messages que la personne a écrits pendant le travail. Vrai s'il y en avait.
+    fn glisser(&mut self, messages: &mut Vec<Value>) -> bool {
+        let attente: Vec<String> = self.suite.lock().unwrap().drain(..).collect();
+        for texte in &attente {
+            messages.push(json!({"role": "user", "content": contenu_utilisateur(&self.cfg, texte)}));
+        }
+        !attente.is_empty()
     }
 
     /// Exécute un appel d'outil après avoir vérifié qu'il est permis. Le second résultat dit si la personne a refusé.

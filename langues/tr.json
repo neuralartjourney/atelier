@@ -50,7 +50,6 @@
  "∴ A réfléchi {s} s": "∴ {s} sn düşündü",
  "∴ Réflexion en cours, {s} s": "∴ Düşünüyor, {s} sn",
  "  (Ctrl+O pour la lire)": "  (okumak için Ctrl+O)",
- "Vous pouvez déjà écrire la suite : elle partira à la fin du travail": "Sıradaki isteğinizi şimdiden yazabilirsiniz: iş bitince gönderilir",
  "Tapez le numéro de la conversation à reprendre": "Sürdürülecek sohbetin numarasını yazın",
  "Écrivez votre demande…  ( / pour les commandes )": "İsteğinizi yazın…  ( komutlar için / )",
  "  … {n} lignes de plus": "  … {n} satır daha",
@@ -289,5 +288,7 @@
  "frappe faite": "tuşlandı",
  "Joindre des fichiers (on peut aussi les déposer dans la fenêtre)": "Dosya ekle (dosyaları pencereye de bırakabilirsiniz)",
  "Fichiers à joindre": "Eklenecek dosyalar",
- "Déposez les fichiers pour les joindre à votre message": "Dosyaları mesajınıza eklemek için bırakın"
+ "Déposez les fichiers pour les joindre à votre message": "Dosyaları mesajınıza eklemek için bırakın",
+ "Écrivez au modèle : il lira votre message à la prochaine étape": "Modele yazın: mesajınızı bir sonraki adımda okuyacak",
+ "Le modèle lira votre message à la prochaine étape": "Model mesajınızı bir sonraki adımda okuyacak"
 }
