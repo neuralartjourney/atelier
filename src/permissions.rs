@@ -154,7 +154,7 @@ impl Permissions {
         match self.decider_normalement(cfg, outil, args) {
             // Mode sans question : ce qui demanderait un accord est refusé d'office.
             Verdict::Demander { .. } if self.mode == Mode::SansQuestion => Verdict::Refuse(
-                "Mode sans question : cette action n'est pas permise d'avance, elle est donc refusée. Continuez sans elle ou dites à la personne ce qu'il faudrait autoriser."
+                t!("Mode sans question : cette action n'est pas permise d'avance, elle est donc refusée. Continuez sans elle ou dites à la personne ce qu'il faudrait autoriser.")
                     .to_string(),
             ),
             autre => autre,
@@ -164,7 +164,7 @@ impl Permissions {
     fn decider_normalement(&self, cfg: &Config, outil: &str, args: &Value) -> Verdict {
         let cible = Self::cible(cfg, outil, args);
         if let Some(r) = self.deny.iter().find(|r| r.couvre(outil, &cible)) {
-            return Verdict::Refuse(format!("Refusé par la règle « {} » des réglages.", r.texte()));
+            return Verdict::Refuse(t!("Refusé par la règle « {regle} » des réglages.", regle = r.texte()));
         }
         match outil {
             "Read" | "Glob" | "Grep" | "TodoWrite" | "Agent" => return Verdict::Autorise,
@@ -173,7 +173,7 @@ impl Permissions {
         let lecture = outil == "Shell" && commande_de_lecture(&cible);
         if self.mode == Mode::Plan && !lecture && outil != "WebFetch" {
             return Verdict::Refuse(
-                "Mode plan : seules les lectures sont permises. Présentez votre plan à la personne, elle changera de mode pour l'exécuter."
+                t!("Mode plan : seules les lectures sont permises. Présentez votre plan à la personne, elle changera de mode pour l'exécuter.")
                     .to_string(),
             );
         }
@@ -192,7 +192,7 @@ impl Permissions {
                 }
                 Verdict::Demander {
                     toujours: Some((
-                        "Oui, et accepter les modifications de fichiers jusqu'à la fin de la session".to_string(),
+                        t!("Oui, et accepter les modifications de fichiers jusqu'à la fin de la session").to_string(),
                         Toujours::AccepterModifs,
                     )),
                 }
@@ -203,7 +203,7 @@ impl Permissions {
                 }
                 let toujours = prefixe_commande(&cible).map(|p| {
                     (
-                        format!("Oui, et ne plus demander pour les commandes « {p} … » pendant la session"),
+                        t!("Oui, et ne plus demander pour les commandes « {p} … » pendant la session", p = p),
                         Toujours::Regle(Regle { outil: "Shell".to_string(), motif: Some(format!("{p}*")) }),
                     )
                 });
@@ -215,7 +215,7 @@ impl Permissions {
                 }
                 Verdict::Demander {
                     toujours: Some((
-                        format!("Oui, et ne plus demander pour le site {cible} pendant la session"),
+                        t!("Oui, et ne plus demander pour le site {cible} pendant la session", cible = cible),
                         Toujours::Regle(Regle { outil: "WebFetch".to_string(), motif: Some(format!("domaine:{cible}")) }),
                     )),
                 }
