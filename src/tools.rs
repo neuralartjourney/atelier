@@ -1,0 +1,962 @@
+//! Les outils que le modèle peut appeler : lire, écrire, modifier, lister, chercher, lancer une commande...
+
+use crate::config::Config;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+// Les limites chiffrées (les mêmes que dans le mode d'emploi).
+pub const LECTURE_LIGNES_DEFAUT: usize = 2000;
+pub const LECTURE_LARGEUR_MAX: usize = 2000;
+/// Un fichier plus gros que cela ne se lit pas d'un bloc : il faut offset et limit.
+pub const LECTURE_OCTETS_MAX: u64 = 262_144;
+/// Une lecture ne renvoie pas plus de 25000 jetons ; on compte quatre caractères par jeton.
+pub const LECTURE_JETONS_MAX: usize = 25_000;
+pub const CARACTERES_PAR_JETON: usize = 4;
+pub const LECTURE_CARACTERES_MAX: usize = LECTURE_JETONS_MAX * CARACTERES_PAR_JETON;
+/// Sortie d'une commande renvoyée au modèle : 30000 caractères par défaut, réglable entre 4000 et 128000 ;
+/// le surplus est gardé dans un fichier.
+pub const SORTIE_MAX: usize = 30_000;
+pub const SORTIE_MIN_REGLABLE: usize = 4_000;
+pub const SORTIE_MAX_REGLABLE: usize = 128_000;
+pub const DELAI_COMMANDE_DEFAUT_MS: u64 = 120_000;
+pub const DELAI_COMMANDE_MAX_MS: u64 = 600_000;
+pub const LISTE_MAX: usize = 100;
+pub const RECHERCHE_MAX: usize = 250;
+/// Une ligne de résultat de recherche est coupée à 500 colonnes.
+pub const RECHERCHE_LARGEUR_MAX: usize = 500;
+/// Les dossiers des outils de suivi de versions ne sont jamais fouillés.
+pub const DOSSIERS_EXCLUS: [&str; 6] = [".git", ".svn", ".hg", ".bzr", ".jj", ".sl"];
+pub const PAGE_WEB_OCTETS_MAX: u64 = 2_000_000;
+
+#[derive(Clone, Debug)]
+pub struct LigneDiff {
+    pub signe: char,
+    pub numero: usize,
+    pub texte: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Tache {
+    pub texte: String,
+    pub etat: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub enum Vue {
+    #[default]
+    Rien,
+    Diff { ajouts: usize, retraits: usize, lignes: Vec<LigneDiff> },
+    Taches(Vec<Tache>),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Sortie {
+    pub texte: String,
+    pub erreur: bool,
+    pub apercu: String,
+    pub vue: Vue,
+}
+
+impl Sortie {
+    fn ok(texte: String, apercu: impl Into<String>) -> Sortie {
+        Sortie { texte, erreur: false, apercu: apercu.into(), vue: Vue::Rien }
+    }
+    pub fn echec(texte: impl Into<String>) -> Sortie {
+        let t: String = texte.into();
+        let apercu = t.lines().next().unwrap_or("").chars().take(160).collect();
+        Sortie { texte: t, erreur: true, apercu, vue: Vue::Rien }
+    }
+}
+
+pub struct Sauvegarde {
+    pub chemin: PathBuf,
+    pub ancien: Option<Vec<u8>>,
+}
+
+#[derive(Default)]
+pub struct EtatOutils {
+    /// Fichiers lus pendant la session, avec leur date de modification au moment de la lecture.
+    pub lus: HashMap<String, Option<SystemTime>>,
+    pub sauvegardes: Vec<Sauvegarde>,
+    pub taches: Vec<Tache>,
+}
+
+pub fn cle(chemin: &Path) -> String {
+    chemin.to_string_lossy().replace('/', "\\").to_lowercase()
+}
+
+pub fn resoudre(cfg: &Config, chemin: &str) -> PathBuf {
+    let c = chemin.trim().trim_matches('"');
+    let p = PathBuf::from(c);
+    let abs = if p.is_absolute() { p } else { cfg.cwd.join(p) };
+    // Retire les « . » et « .. » sans toucher au disque.
+    let mut propre = PathBuf::new();
+    for partie in abs.components() {
+        match partie {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                propre.pop();
+            }
+            autre => propre.push(autre.as_os_str()),
+        }
+    }
+    propre
+}
+
+/// Le chemin tel qu'on le montre : relatif au dossier de travail quand c'est possible.
+pub fn chemin_court(cfg: &Config, chemin: &Path) -> String {
+    match chemin.strip_prefix(&cfg.cwd) {
+        Ok(r) if !r.as_os_str().is_empty() => r.to_string_lossy().replace('\\', "/"),
+        _ => chemin.to_string_lossy().to_string(),
+    }
+}
+
+pub fn dans_les_dossiers(cfg: &Config, chemin: &Path) -> bool {
+    let c = cle(chemin);
+    std::iter::once(&cfg.cwd).chain(cfg.extra_dirs.iter()).any(|d| {
+        let base = cle(d);
+        c == base || c.starts_with(&format!("{}\\", base.trim_end_matches('\\')))
+    })
+}
+
+fn chaine<'a>(args: &'a Value, nom: &str) -> Option<&'a str> {
+    args.get(nom).and_then(Value::as_str)
+}
+
+fn entier(args: &Value, nom: &str) -> Option<u64> {
+    match args.get(nom) {
+        Some(Value::Number(n)) => n.as_u64().or_else(|| n.as_f64().map(|f| f.max(0.0) as u64)),
+        Some(Value::String(s)) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn booleen(args: &Value, nom: &str) -> bool {
+    match args.get(nom) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => matches!(s.trim().to_lowercase().as_str(), "true" | "1" | "oui" | "yes"),
+        _ => false,
+    }
+}
+
+fn couper(texte: &str, max: usize) -> String {
+    if texte.chars().count() <= max {
+        return texte.to_string();
+    }
+    let t: String = texte.chars().take(max.saturating_sub(1)).collect();
+    format!("{t}…")
+}
+
+/// Garde le début et la fin d'une longue sortie.
+pub fn tronquer_milieu(texte: &str, max: usize) -> String {
+    let n = texte.chars().count();
+    if n <= max {
+        return texte.to_string();
+    }
+    let moitie = max / 2;
+    let debut: String = texte.chars().take(moitie).collect();
+    let fin: String = texte.chars().skip(n - moitie).collect();
+    format!("{debut}\n\n[... {} caractères retirés au milieu ...]\n\n{fin}", n - 2 * moitie)
+}
+
+// ------------------------------------------------------------------------------------------ définitions
+
+pub fn definitions(avec_assistant: bool) -> Vec<Value> {
+    let mut d = vec![
+        outil("Read", "Lit un fichier texte. Renvoie les lignes numérotées. Par défaut les 2000 premières lignes ; pour un grand fichier, utiliser offset et limit. À faire avant toute modification d'un fichier.",
+            json!({"file_path": {"type": "string", "description": "Chemin du fichier (absolu, ou relatif au dossier de travail)."},
+                   "offset": {"type": "integer", "description": "Numéro de la première ligne à lire (à partir de 1)."},
+                   "limit": {"type": "integer", "description": "Nombre de lignes à lire."}}),
+            &["file_path"]),
+        outil("Write", "Crée un fichier ou remplace tout son contenu. Un fichier existant doit avoir été lu avant. Pour un petit changement, préférer Edit.",
+            json!({"file_path": {"type": "string", "description": "Chemin du fichier."},
+                   "content": {"type": "string", "description": "Le contenu complet du fichier."}}),
+            &["file_path", "content"]),
+        outil("Edit", "Remplace un passage exact dans un fichier déjà lu. old_string doit être copié tel quel (indentation comprise, sans les numéros de ligne) et n'apparaître qu'une fois, sauf avec replace_all.",
+            json!({"file_path": {"type": "string", "description": "Chemin du fichier."},
+                   "old_string": {"type": "string", "description": "Le texte exact à remplacer."},
+                   "new_string": {"type": "string", "description": "Le texte qui le remplace."},
+                   "replace_all": {"type": "boolean", "description": "Remplacer toutes les occurrences (faux par défaut)."}}),
+            &["file_path", "old_string", "new_string"]),
+        outil("Glob", "Trouve des fichiers par motif de nom, par exemple **/*.rs ou src/**/*.json. Résultats du plus récent au plus ancien, 100 au plus.",
+            json!({"pattern": {"type": "string", "description": "Le motif."},
+                   "path": {"type": "string", "description": "Dossier où chercher (par défaut le dossier de travail)."}}),
+            &["pattern"]),
+        outil("Grep", "Cherche une expression régulière dans le contenu des fichiers. output_mode : files_with_matches (défaut, les fichiers), content (les lignes avec leur numéro) ou count.",
+            json!({"pattern": {"type": "string", "description": "Expression régulière."},
+                   "path": {"type": "string", "description": "Fichier ou dossier (par défaut le dossier de travail)."},
+                   "glob": {"type": "string", "description": "Ne garder que les fichiers de ce motif, par exemple *.py."},
+                   "output_mode": {"type": "string", "enum": ["files_with_matches", "content", "count"]},
+                   "case_insensitive": {"type": "boolean", "description": "Ignorer la casse."},
+                   "context": {"type": "integer", "description": "Lignes de contexte autour de chaque résultat (mode content)."},
+                   "multiline": {"type": "boolean", "description": "Le motif peut couvrir plusieurs lignes et le point y vaut aussi un saut de ligne (faux par défaut)."},
+                   "head_limit": {"type": "integer", "description": "Nombre maximal de résultats (250 par défaut ; 0 pour tout avoir)."},
+                   "offset": {"type": "integer", "description": "Nombre de résultats à sauter avant de commencer (0 par défaut)."}}),
+            &["pattern"]),
+        outil("Shell", "Lance une commande PowerShell dans le dossier de travail et renvoie sa sortie. Délai de 2 minutes par défaut, 10 minutes au plus. Ne pas lancer de programme qui attend une saisie ou ne s'arrête jamais. Pour lire, chercher ou modifier des fichiers, utiliser les outils dédiés.",
+            json!({"command": {"type": "string", "description": "La commande."},
+                   "description": {"type": "string", "description": "Ce que fait la commande, en quelques mots simples."},
+                   "timeout_ms": {"type": "integer", "description": "Délai en millisecondes (120000 par défaut, 600000 au plus)."}}),
+            &["command"]),
+        outil("TodoWrite", "Tient la liste des étapes du travail en cours, visible par la personne. Envoyer la liste complète à chaque fois. Utile dès qu'un travail a trois étapes ou plus.",
+            json!({"todos": {"type": "array", "items": {"type": "object", "properties": {
+                        "content": {"type": "string", "description": "L'étape, en mots simples."},
+                        "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}},
+                        "required": ["content", "status"]}}}),
+            &["todos"]),
+        outil("WebFetch", "Télécharge une page web (http ou https) et renvoie son texte.",
+            json!({"url": {"type": "string", "description": "L'adresse de la page."}}),
+            &["url"]),
+    ];
+    if avec_assistant {
+        d.push(outil("Agent", "Confie une recherche ou une tâche à un assistant secondaire qui a les mêmes outils mais une mémoire neuve, et renvoie son compte rendu. Utile pour explorer beaucoup de fichiers sans remplir la conversation. Il ne sait que ce que dit prompt.",
+            json!({"description": {"type": "string", "description": "La tâche en trois à cinq mots."},
+                   "prompt": {"type": "string", "description": "La consigne complète, avec tout le contexte utile."}}),
+            &["description", "prompt"]));
+    }
+    d
+}
+
+fn outil(nom: &str, description: &str, proprietes: Value, requis: &[&str]) -> Value {
+    json!({"type": "function", "function": {"name": nom, "description": description,
+        "parameters": {"type": "object", "properties": proprietes, "required": requis}}})
+}
+
+/// La ligne courte montrée à l'écran pour un appel.
+pub fn resume(cfg: &Config, nom: &str, args: &Value) -> String {
+    let fichier = || chaine(args, "file_path").map(|c| chemin_court(cfg, &resoudre(cfg, c))).unwrap_or_default();
+    match nom {
+        "Read" => format!("Lire({})", fichier()),
+        "Write" => format!("Écrire({})", fichier()),
+        "Edit" => format!("Modifier({})", fichier()),
+        "Glob" => format!("Lister({})", chaine(args, "pattern").unwrap_or("")),
+        "Grep" => format!("Chercher(\"{}\")", couper(chaine(args, "pattern").unwrap_or(""), 60)),
+        "Shell" => format!("Commande({})", couper(&chaine(args, "command").unwrap_or("").replace('\n', " ⏎ "), 90)),
+        "TodoWrite" => "Étapes du travail".to_string(),
+        "WebFetch" => format!("Page web({})", couper(chaine(args, "url").unwrap_or(""), 80)),
+        "Agent" => format!("Assistant secondaire({})", couper(chaine(args, "description").unwrap_or(""), 60)),
+        autre => format!("{autre}(…)"),
+    }
+}
+
+// ------------------------------------------------------------------------------------------ fichiers
+
+fn est_image(chemin: &Path) -> bool {
+    matches!(
+        chemin.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp")
+    )
+}
+
+/// Décode un fichier texte (UTF-8, ou UTF-16 avec marque d'ordre). None pour un fichier binaire.
+pub fn decoder(octets: &[u8]) -> Option<String> {
+    if octets.len() >= 2 && (octets[..2] == [0xFF, 0xFE] || octets[..2] == [0xFE, 0xFF]) {
+        let petit = octets[0] == 0xFF;
+        let unites: Vec<u16> = octets[2..]
+            .chunks_exact(2)
+            .map(|p| if petit { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) })
+            .collect();
+        return Some(String::from_utf16_lossy(&unites));
+    }
+    if octets.iter().take(8000).any(|&b| b == 0) {
+        return None;
+    }
+    let s = String::from_utf8_lossy(octets);
+    Some(s.trim_start_matches('\u{feff}').to_string())
+}
+
+fn date_modif(chemin: &Path) -> Option<SystemTime> {
+    std::fs::metadata(chemin).ok().and_then(|m| m.modified().ok())
+}
+
+fn lire(cfg: &Config, etat: &mut EtatOutils, args: &Value) -> Sortie {
+    let Some(c) = chaine(args, "file_path") else { return Sortie::echec("Il manque file_path.") };
+    let chemin = resoudre(cfg, c);
+    if chemin.is_dir() {
+        return Sortie::echec(format!("{} est un dossier. Utilisez Glob pour voir son contenu.", chemin.display()));
+    }
+    if !chemin.exists() {
+        return Sortie::echec(format!("Fichier introuvable : {}", chemin.display()));
+    }
+    if est_image(&chemin) {
+        return Sortie::echec("C'est une image : cet outil ne lit que du texte. La personne peut la joindre en écrivant son chemin dans son message.");
+    }
+    let par_morceaux = args.get("offset").is_some_and(|v| !v.is_null()) || args.get("limit").is_some_and(|v| !v.is_null());
+    let taille = std::fs::metadata(&chemin).map(|m| m.len()).unwrap_or(0);
+    if taille > LECTURE_OCTETS_MAX && !par_morceaux {
+        return Sortie::echec(format!(
+            "Ce fichier fait {taille} octets, plus que la limite de {LECTURE_OCTETS_MAX} pour une lecture d'un bloc. Lisez-le par morceaux avec offset et limit, ou cherchez dedans avec Grep."
+        ));
+    }
+    let octets = match std::fs::read(&chemin) {
+        Ok(o) => o,
+        Err(e) => return Sortie::echec(format!("Lecture impossible : {e}")),
+    };
+    let Some(texte) = decoder(&octets) else {
+        return Sortie::echec("Ce fichier n'est pas du texte (fichier binaire).");
+    };
+    etat.lus.insert(cle(&chemin), date_modif(&chemin));
+    if texte.is_empty() {
+        return Sortie::ok("(fichier vide)".to_string(), "fichier vide");
+    }
+    let lignes: Vec<&str> = texte.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+    let total = if texte.ends_with('\n') { lignes.len() - 1 } else { lignes.len() };
+    let debut = entier(args, "offset").unwrap_or(1).max(1) as usize;
+    let limite = entier(args, "limit").map(|n| n as usize).filter(|&n| n > 0).unwrap_or(LECTURE_LIGNES_DEFAUT);
+    if debut > total {
+        return Sortie::echec(format!("Le fichier n'a que {total} lignes."));
+    }
+    let mut sortie = String::new();
+    let mut derniere = debut - 1;
+    for (i, l) in lignes.iter().enumerate().take(total).skip(debut - 1).take(limite) {
+        let ligne = if l.chars().count() > LECTURE_LARGEUR_MAX {
+            format!("{}… [ligne coupée]", l.chars().take(LECTURE_LARGEUR_MAX).collect::<String>())
+        } else {
+            (*l).to_string()
+        };
+        if sortie.len() + ligne.len() > LECTURE_CARACTERES_MAX {
+            break;
+        }
+        sortie.push_str(&format!("{:>6}\t{}\n", i + 1, ligne));
+        derniere = i + 1;
+    }
+    if derniere < total {
+        sortie.push_str(&format!(
+            "\n[lignes {debut} à {derniere} sur {total} ; pour la suite, relire avec offset={}]",
+            derniere + 1
+        ));
+    }
+    let n = derniere + 1 - debut;
+    Sortie::ok(sortie, format!("{n} ligne{}", if n > 1 { "s" } else { "" }))
+}
+
+pub fn faire_diff(ancien: &str, nouveau: &str) -> Vue {
+    let diff = similar::TextDiff::from_lines(ancien, nouveau);
+    let mut lignes = Vec::new();
+    let (mut ajouts, mut retraits) = (0usize, 0usize);
+    for (n, groupe) in diff.grouped_ops(2).iter().enumerate() {
+        if n > 0 {
+            lignes.push(LigneDiff { signe: '~', numero: 0, texte: String::new() });
+        }
+        for op in groupe {
+            for ch in diff.iter_changes(op) {
+                let texte = ch.value().trim_end_matches(['\r', '\n']).to_string();
+                match ch.tag() {
+                    similar::ChangeTag::Delete => {
+                        retraits += 1;
+                        lignes.push(LigneDiff { signe: '-', numero: ch.old_index().unwrap_or(0) + 1, texte });
+                    }
+                    similar::ChangeTag::Insert => {
+                        ajouts += 1;
+                        lignes.push(LigneDiff { signe: '+', numero: ch.new_index().unwrap_or(0) + 1, texte });
+                    }
+                    similar::ChangeTag::Equal => {
+                        lignes.push(LigneDiff { signe: ' ', numero: ch.new_index().unwrap_or(0) + 1, texte });
+                    }
+                }
+            }
+        }
+    }
+    Vue::Diff { ajouts, retraits, lignes }
+}
+
+fn resume_diff(vue: &Vue) -> String {
+    match vue {
+        Vue::Diff { ajouts, retraits, .. } => format!("+{ajouts} −{retraits} lignes"),
+        _ => String::new(),
+    }
+}
+
+/// Vérifie qu'un fichier existant a été lu et n'a pas changé depuis.
+fn verifier_lu(etat: &EtatOutils, chemin: &Path) -> Result<(), String> {
+    match etat.lus.get(&cle(chemin)) {
+        None => Err(format!(
+            "Le fichier {} existe mais n'a pas été lu dans cette session. Lisez-le d'abord avec Read.",
+            chemin.display()
+        )),
+        Some(vu) => {
+            if *vu != date_modif(chemin) {
+                Err("Le fichier a changé depuis sa lecture. Relisez-le avec Read avant de le modifier.".to_string())
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+fn enregistrer(etat: &mut EtatOutils, chemin: &Path, ancien: Option<Vec<u8>>, contenu: &str) -> Result<(), String> {
+    if let Some(parent) = chemin.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Création du dossier impossible : {e}"))?;
+    }
+    std::fs::write(chemin, contenu.as_bytes()).map_err(|e| format!("Écriture impossible : {e}"))?;
+    etat.sauvegardes.push(Sauvegarde { chemin: chemin.to_path_buf(), ancien });
+    etat.lus.insert(cle(chemin), date_modif(chemin));
+    Ok(())
+}
+
+/// Ce que donnerait une écriture ou une modification, sans rien changer : (ancien, nouveau).
+pub fn simuler(cfg: &Config, etat: &EtatOutils, nom: &str, args: &Value) -> Result<(PathBuf, Option<String>, String), String> {
+    let c = chaine(args, "file_path").ok_or("Il manque file_path.")?;
+    let chemin = resoudre(cfg, c);
+    if chemin.is_dir() {
+        return Err(format!("{} est un dossier.", chemin.display()));
+    }
+    let existant = if chemin.exists() {
+        let octets = std::fs::read(&chemin).map_err(|e| format!("Lecture impossible : {e}"))?;
+        Some(decoder(&octets).ok_or("Ce fichier n'est pas du texte (fichier binaire).")?)
+    } else {
+        None
+    };
+    if nom == "Write" {
+        let contenu = chaine(args, "content").ok_or("Il manque content.")?;
+        if existant.is_some() {
+            verifier_lu(etat, &chemin)?;
+        }
+        let mut nouveau = contenu.to_string();
+        if existant.as_deref().is_some_and(|a| a.contains("\r\n")) && !nouveau.contains("\r\n") {
+            nouveau = nouveau.replace('\n', "\r\n");
+        }
+        return Ok((chemin, existant, nouveau));
+    }
+    // Edit
+    let vieux = chaine(args, "old_string").ok_or("Il manque old_string.")?;
+    let neuf = chaine(args, "new_string").ok_or("Il manque new_string.")?;
+    let Some(ancien) = existant else {
+        if vieux.is_empty() {
+            return Ok((chemin, None, neuf.to_string()));
+        }
+        return Err(format!("Fichier introuvable : {}. Pour le créer, utilisez Write.", chemin.display()));
+    };
+    verifier_lu(etat, &chemin)?;
+    if vieux == neuf {
+        return Err("old_string et new_string sont identiques : il n'y a rien à changer.".to_string());
+    }
+    if vieux.is_empty() {
+        return Err("old_string est vide. Pour remplacer tout le fichier, utilisez Write.".to_string());
+    }
+    let crlf = ancien.contains("\r\n");
+    let base = if crlf { ancien.replace("\r\n", "\n") } else { ancien.clone() };
+    let mut cherche = vieux.replace("\r\n", "\n");
+    let remplace = neuf.replace("\r\n", "\n");
+    let mut nombre = base.matches(&cherche).count();
+    if nombre == 0 {
+        // Le modèle recopie parfois les numéros de ligne de Read : on les retire et on réessaie.
+        let re = regex::Regex::new(r"(?m)^ *\d+\t").unwrap();
+        if cherche.lines().all(|l| re.is_match(l)) {
+            let sans = re.replace_all(&cherche, "").to_string();
+            let n = base.matches(&sans).count();
+            if n > 0 {
+                cherche = sans;
+                nombre = n;
+            }
+        }
+    }
+    if nombre == 0 {
+        return Err("old_string est introuvable dans le fichier. Il doit être copié exactement (espaces et indentation compris). Relisez le passage avec Read.".to_string());
+    }
+    let partout = booleen(args, "replace_all");
+    if nombre > 1 && !partout {
+        return Err(format!(
+            "old_string apparaît {nombre} fois. Ajoutez des lignes autour pour qu'il soit unique, ou mettez replace_all à true."
+        ));
+    }
+    let resultat = if partout { base.replace(&cherche, &remplace) } else { base.replacen(&cherche, &remplace, 1) };
+    let nouveau = if crlf { resultat.replace('\n', "\r\n") } else { resultat };
+    Ok((chemin, Some(ancien), nouveau))
+}
+
+fn ecrire_ou_modifier(cfg: &Config, etat: &mut EtatOutils, nom: &str, args: &Value) -> Sortie {
+    let (chemin, ancien, nouveau) = match simuler(cfg, etat, nom, args) {
+        Ok(r) => r,
+        Err(e) => return Sortie::echec(e),
+    };
+    let vue = faire_diff(ancien.as_deref().unwrap_or(""), &nouveau);
+    let brut = if ancien.is_some() { std::fs::read(&chemin).ok() } else { None };
+    if let Err(e) = enregistrer(etat, &chemin, brut, &nouveau) {
+        return Sortie::echec(e);
+    }
+    let action = if ancien.is_none() { "créé" } else if nom == "Write" { "remplacé" } else { "modifié" };
+    Sortie {
+        texte: format!("Fichier {action} : {} ({})", chemin.display(), resume_diff(&vue)),
+        erreur: false,
+        apercu: format!("{action}, {}", resume_diff(&vue)),
+        vue,
+    }
+}
+
+/// Défait la dernière écriture de la session. Renvoie le chemin remis en état.
+pub fn annuler_derniere(etat: &mut EtatOutils) -> Result<PathBuf, String> {
+    let s = etat.sauvegardes.pop().ok_or("Aucune modification à annuler dans cette session.")?;
+    match &s.ancien {
+        Some(octets) => std::fs::write(&s.chemin, octets).map_err(|e| format!("Remise en état impossible : {e}"))?,
+        None => std::fs::remove_file(&s.chemin).map_err(|e| format!("Suppression impossible : {e}"))?,
+    }
+    etat.lus.insert(cle(&s.chemin), date_modif(&s.chemin));
+    Ok(s.chemin)
+}
+
+// ------------------------------------------------------------------------------------------ recherche
+
+fn motif(texte: &str) -> Result<globset::GlobMatcher, String> {
+    let t = texte.trim().replace('\\', "/");
+    let t = if t.contains('/') { t } else { format!("**/{t}") };
+    globset::GlobBuilder::new(&t)
+        .literal_separator(true)
+        .case_insensitive(true)
+        .build()
+        .map(|g| g.compile_matcher())
+        .map_err(|e| format!("Motif invalide : {e}"))
+}
+
+fn parcourir(base: &Path) -> ignore::Walk {
+    ignore::WalkBuilder::new(base)
+        .hidden(false)
+        .filter_entry(|e| !DOSSIERS_EXCLUS.iter().any(|d| e.file_name() == *d))
+        .build()
+}
+
+fn lister(cfg: &Config, args: &Value, annule: &Arc<AtomicBool>) -> Sortie {
+    let Some(p) = chaine(args, "pattern") else { return Sortie::echec("Il manque pattern.") };
+    let base = chaine(args, "path").filter(|s| !s.trim().is_empty()).map(|s| resoudre(cfg, s)).unwrap_or_else(|| cfg.cwd.clone());
+    if !base.is_dir() {
+        return Sortie::echec(format!("Dossier introuvable : {}", base.display()));
+    }
+    let m = match motif(p) {
+        Ok(m) => m,
+        Err(e) => return Sortie::echec(e),
+    };
+    let mut trouves: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entree in parcourir(&base).flatten() {
+        if annule.load(Ordering::Relaxed) {
+            return Sortie::echec("Interrompu.");
+        }
+        if !entree.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let rel = entree.path().strip_prefix(&base).unwrap_or(entree.path());
+        if m.is_match(rel.to_string_lossy().replace('\\', "/")) {
+            let date = entree.metadata().ok().and_then(|x| x.modified().ok()).unwrap_or(SystemTime::UNIX_EPOCH);
+            trouves.push((date, entree.path().to_path_buf()));
+        }
+    }
+    if trouves.is_empty() {
+        return Sortie::ok("Aucun fichier ne correspond.".to_string(), "aucun fichier");
+    }
+    trouves.sort_by(|a, b| b.0.cmp(&a.0));
+    let total = trouves.len();
+    let mut texte: String = trouves.iter().take(LISTE_MAX).map(|(_, p)| format!("{}\n", p.display())).collect();
+    if total > LISTE_MAX {
+        texte.push_str(&format!("[{LISTE_MAX} premiers sur {total} ; précisez le motif ou le dossier]"));
+    }
+    Sortie::ok(texte, format!("{total} fichier{}", if total > 1 { "s" } else { "" }))
+}
+
+fn chercher(cfg: &Config, args: &Value, annule: &Arc<AtomicBool>) -> Sortie {
+    let Some(p) = chaine(args, "pattern") else { return Sortie::echec("Il manque pattern.") };
+    let plusieurs = booleen(args, "multiline");
+    let re = match regex::RegexBuilder::new(p)
+        .case_insensitive(booleen(args, "case_insensitive"))
+        .multi_line(plusieurs)
+        .dot_matches_new_line(plusieurs)
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => return Sortie::echec(format!("Expression régulière invalide : {e}")),
+    };
+    let base = chaine(args, "path").filter(|s| !s.trim().is_empty()).map(|s| resoudre(cfg, s)).unwrap_or_else(|| cfg.cwd.clone());
+    if !base.exists() {
+        return Sortie::echec(format!("Chemin introuvable : {}", base.display()));
+    }
+    let filtre = match chaine(args, "glob").filter(|s| !s.trim().is_empty()).map(motif) {
+        Some(Ok(m)) => Some(m),
+        Some(Err(e)) => return Sortie::echec(e),
+        None => None,
+    };
+    let mode = chaine(args, "output_mode").unwrap_or("files_with_matches");
+    let contexte = entier(args, "context").unwrap_or(0).min(20) as usize;
+    // 250 résultats par défaut, 0 veut dire « tous », et offset saute les premiers.
+    let limite = match entier(args, "head_limit") {
+        Some(0) => usize::MAX,
+        Some(n) => n as usize,
+        None => RECHERCHE_MAX,
+    };
+    let saut = entier(args, "offset").unwrap_or(0) as usize;
+    let plafond = saut.saturating_add(limite);
+    let mut resultats: Vec<String> = Vec::new();
+    let mut nb_fichiers = 0usize;
+    let mut coupe = false;
+    'fichiers: for entree in parcourir(&base).flatten() {
+        if annule.load(Ordering::Relaxed) {
+            return Sortie::echec("Interrompu.");
+        }
+        if !entree.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let chemin = entree.path();
+        if let Some(f) = &filtre {
+            let rel = chemin.strip_prefix(&base).unwrap_or(chemin);
+            if !f.is_match(rel.to_string_lossy().replace('\\', "/")) {
+                continue;
+            }
+        }
+        if entree.metadata().map(|m| m.len() > 5_000_000).unwrap_or(true) {
+            continue;
+        }
+        let Ok(octets) = std::fs::read(chemin) else { continue };
+        let Some(texte) = decoder(&octets) else { continue };
+        let lignes: Vec<&str> = texte.lines().collect();
+        let touches: Vec<usize> = if plusieurs {
+            // Le motif est cherché dans le fichier entier ; on retient toutes les lignes qu'il couvre.
+            let mut debuts: Vec<usize> = vec![0];
+            debuts.extend(texte.match_indices('\n').map(|(i, _)| i + 1));
+            let ligne_de = |octet: usize| debuts.partition_point(|&d| d <= octet).saturating_sub(1);
+            let mut t: Vec<usize> = Vec::new();
+            for m in re.find_iter(&texte) {
+                let fin = if m.end() > m.start() { m.end() - 1 } else { m.start() };
+                for l in ligne_de(m.start())..=ligne_de(fin) {
+                    if l < lignes.len() && t.last() != Some(&l) {
+                        t.push(l);
+                    }
+                }
+            }
+            t.sort_unstable();
+            t.dedup();
+            t
+        } else {
+            lignes.iter().enumerate().filter(|(_, l)| re.is_match(l)).map(|(i, _)| i).collect()
+        };
+        if touches.is_empty() {
+            continue;
+        }
+        nb_fichiers += 1;
+        match mode {
+            "content" => {
+                let mut montre = vec![false; lignes.len()];
+                for &i in &touches {
+                    for m in montre.iter_mut().take((i + contexte + 1).min(lignes.len())).skip(i.saturating_sub(contexte)) {
+                        *m = true;
+                    }
+                }
+                for (i, l) in lignes.iter().enumerate() {
+                    if !montre[i] {
+                        continue;
+                    }
+                    if resultats.len() >= plafond {
+                        coupe = true;
+                        break 'fichiers;
+                    }
+                    let sep = if touches.binary_search(&i).is_ok() { ':' } else { '-' };
+                    resultats.push(format!("{}{sep}{}{sep}{}", chemin.display(), i + 1, couper(l, RECHERCHE_LARGEUR_MAX)));
+                }
+            }
+            "count" => resultats.push(format!("{}:{}", chemin.display(), touches.len())),
+            _ => resultats.push(chemin.display().to_string()),
+        }
+        if resultats.len() >= plafond {
+            coupe = true;
+            break;
+        }
+    }
+    let resultats: Vec<String> = resultats.into_iter().skip(saut).collect();
+    if resultats.is_empty() {
+        return Sortie::ok("Aucun résultat.".to_string(), "aucun résultat");
+    }
+    let mut texte = resultats.join("\n");
+    if coupe {
+        texte.push_str(&format!(
+            "\n[liste coupée à {limite} résultats ; pour la suite, relancer avec offset={plafond}, ou préciser la recherche]"
+        ));
+    }
+    let apercu = match mode {
+        "content" => format!("{} ligne{}", resultats.len(), if resultats.len() > 1 { "s" } else { "" }),
+        _ => format!("{nb_fichiers} fichier{}", if nb_fichiers > 1 { "s" } else { "" }),
+    };
+    Sortie::ok(tronquer_milieu(&texte, SORTIE_MAX), apercu)
+}
+
+// ------------------------------------------------------------------------------------------ commandes
+
+fn programme_shell() -> (&'static str, Vec<&'static str>) {
+    if cfg!(windows) {
+        let pwsh = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).any(|d| d.join("pwsh.exe").is_file()))
+            .unwrap_or(false);
+        (if pwsh { "pwsh" } else { "powershell" }, vec!["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+    } else {
+        ("sh", vec!["-c"])
+    }
+}
+
+fn tuer(pid: u32, enfant: &mut std::process::Child) {
+    if cfg!(windows) {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = enfant.kill();
+    let _ = enfant.wait();
+}
+
+fn lire_tube<R: Read + Send + 'static>(mut tube: R) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut tout = Vec::new();
+        let mut bloc = [0u8; 8192];
+        while let Ok(n) = tube.read(&mut bloc) {
+            if n == 0 {
+                break;
+            }
+            if tout.len() < 4_000_000 {
+                tout.extend_from_slice(&bloc[..n]);
+            }
+        }
+        tout
+    })
+}
+
+/// Garde la sortie complète d'une commande dans un fichier et renvoie son chemin.
+fn garder_sortie(texte: &str) -> Option<PathBuf> {
+    let dossier = crate::config::dossier_appli().join("sorties");
+    std::fs::create_dir_all(&dossier).ok()?;
+    let nom = format!("{}-{}.txt", crate::session::horodatage(), std::process::id());
+    let mut chemin = dossier.join(nom);
+    let mut n = 1;
+    while chemin.exists() {
+        n += 1;
+        chemin = dossier.join(format!("{}-{}-{n}.txt", crate::session::horodatage(), std::process::id()));
+    }
+    std::fs::write(&chemin, texte).ok()?;
+    Some(chemin)
+}
+
+pub fn lancer_commande(cfg: &Config, commande: &str, delai_demande: Option<u64>, annule: &Arc<AtomicBool>) -> Sortie {
+    let dossier: &Path = &cfg.cwd;
+    // Le délai maximal ne peut pas être plus court que le délai par défaut.
+    let delai_max = cfg.shell_delai_max_ms.max(cfg.shell_delai_defaut_ms);
+    let delai_ms = delai_demande.filter(|&d| d > 0).unwrap_or(cfg.shell_delai_defaut_ms).min(delai_max);
+    let (exe, mut options) = programme_shell();
+    let complete = if cfg!(windows) {
+        format!(
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'\n{commande}\nif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}"
+        )
+    } else {
+        commande.to_string()
+    };
+    options.push(&complete);
+    let mut cmd = Command::new(exe);
+    cmd.args(&options).current_dir(dossier).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // sans fenêtre : la commande n'écrit pas par-dessus l'écran de l'appli
+    }
+    let mut enfant = match cmd.spawn() {
+        Ok(e) => e,
+        Err(e) => return Sortie::echec(format!("Impossible de lancer la commande : {e}")),
+    };
+    let pid = enfant.id();
+    let sortie = lire_tube(enfant.stdout.take().unwrap());
+    let erreurs = lire_tube(enfant.stderr.take().unwrap());
+    let debut = Instant::now();
+    let delai = Duration::from_millis(delai_ms.max(1000));
+    let mut note = String::new();
+    let code = loop {
+        match enfant.try_wait() {
+            Ok(Some(etat)) => break etat.code(),
+            Ok(None) => {}
+            Err(_) => break None,
+        }
+        if annule.load(Ordering::Relaxed) {
+            tuer(pid, &mut enfant);
+            note = "\n[commande interrompue par la personne]".to_string();
+            break None;
+        }
+        if debut.elapsed() > delai {
+            tuer(pid, &mut enfant);
+            note = format!("\n[commande arrêtée : délai de {} s dépassé]", delai.as_secs());
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    };
+    let so = String::from_utf8_lossy(&sortie.join().unwrap_or_default()).to_string();
+    let se = String::from_utf8_lossy(&erreurs.join().unwrap_or_default()).to_string();
+    let mut texte = so.trim_end().to_string();
+    if !se.trim().is_empty() {
+        if !texte.is_empty() {
+            texte.push('\n');
+        }
+        texte.push_str(se.trim_end());
+    }
+    let total = texte.chars().count();
+    let mut texte = if total > cfg.shell_sortie_max {
+        // Le modèle reçoit un aperçu ; la sortie entière reste dans un fichier qu'il peut lire ou fouiller.
+        let apercu = tronquer_milieu(&texte, cfg.shell_sortie_max);
+        match garder_sortie(&texte) {
+            Some(f) => format!(
+                "{apercu}\n[sortie de {total} caractères, trop longue : seul cet aperçu est montré. La sortie entière est dans {} ; la lire avec Read (offset et limit) ou y chercher avec Grep]",
+                f.display()
+            ),
+            None => apercu,
+        }
+    } else {
+        texte
+    };
+    if texte.is_empty() && note.is_empty() {
+        texte = "(aucune sortie)".to_string();
+    }
+    texte.push_str(&note);
+    let echec = !note.is_empty() || code.is_some_and(|c| c != 0);
+    if let Some(c) = code.filter(|&c| c != 0) {
+        texte.push_str(&format!("\n[code de sortie : {c}]"));
+    }
+    let nb = texte.lines().count();
+    let apercu = if !note.is_empty() {
+        note.trim().trim_matches(['[', ']']).to_string()
+    } else if let Some(c) = code.filter(|&c| c != 0) {
+        format!("échec (code {c}), {nb} ligne{}", if nb > 1 { "s" } else { "" })
+    } else {
+        format!("{nb} ligne{} en {:.1} s", if nb > 1 { "s" } else { "" }, debut.elapsed().as_secs_f32())
+    };
+    Sortie { texte, erreur: echec, apercu, vue: Vue::Rien }
+}
+
+// ------------------------------------------------------------------------------------------ web
+
+/// Retire les balises d'une page pour n'en garder que le texte.
+pub fn html_en_texte(html: &str) -> String {
+    let sans_blocs = regex::Regex::new(r"(?is)<(script|style|noscript|svg|head)\b.*?</(script|style|noscript|svg|head)>").unwrap();
+    let t = sans_blocs.replace_all(html, " ");
+    let sauts = regex::Regex::new(r"(?i)<(br|/p|/div|/li|/tr|/h[1-6])\b[^>]*>").unwrap();
+    let t = sauts.replace_all(&t, "\n");
+    let balises = regex::Regex::new(r"(?s)<[^>]*>").unwrap();
+    let t = balises.replace_all(&t, "");
+    let t = t
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'");
+    let mut lignes: Vec<String> = Vec::new();
+    for l in t.lines() {
+        let l = l.split_whitespace().collect::<Vec<_>>().join(" ");
+        if l.is_empty() && lignes.last().is_none_or(|d| d.is_empty()) {
+            continue;
+        }
+        lignes.push(l);
+    }
+    lignes.join("\n").trim().to_string()
+}
+
+pub fn domaine(url: &str) -> String {
+    url.split("://").nth(1).unwrap_or(url).split(['/', '?', '#']).next().unwrap_or("").to_lowercase()
+}
+
+fn page_web(http: &ureq::Agent, args: &Value) -> Sortie {
+    let Some(url) = chaine(args, "url").map(str::trim) else { return Sortie::echec("Il manque url.") };
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Sortie::echec("L'adresse doit commencer par http:// ou https://");
+    }
+    let rep = match http.get(url).timeout(Duration::from_secs(25)).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, _)) => return Sortie::echec(format!("Le site a répondu une erreur {code}.")),
+        Err(e) => return Sortie::echec(format!("Téléchargement impossible : {e}")),
+    };
+    let genre = rep.content_type().to_string();
+    let mut octets = Vec::new();
+    if let Err(e) = rep.into_reader().take(PAGE_WEB_OCTETS_MAX).read_to_end(&mut octets) {
+        return Sortie::echec(format!("Téléchargement interrompu : {e}"));
+    }
+    let brut = String::from_utf8_lossy(&octets).to_string();
+    let texte = if genre.contains("html") || brut.trim_start().starts_with('<') { html_en_texte(&brut) } else { brut };
+    let n = texte.chars().count();
+    Sortie::ok(tronquer_milieu(&texte, SORTIE_MAX), format!("{n} caractères"))
+}
+
+// ------------------------------------------------------------------------------------------ étapes
+
+fn taches(etat: &mut EtatOutils, args: &Value) -> Sortie {
+    // Certains modèles envoient la liste sous forme de texte JSON : on accepte les deux.
+    let liste = match args.get("todos") {
+        Some(Value::Array(a)) => a.clone(),
+        Some(Value::String(s)) => serde_json::from_str::<Vec<Value>>(s).unwrap_or_default(),
+        _ => return Sortie::echec("Il manque todos (une liste d'étapes)."),
+    };
+    let nouvelles: Vec<Tache> = liste
+        .iter()
+        .filter_map(|t| {
+            let texte = t.get("content").and_then(Value::as_str)?.trim().to_string();
+            let etat = t.get("status").and_then(Value::as_str).unwrap_or("pending").to_string();
+            (!texte.is_empty()).then_some(Tache { texte, etat })
+        })
+        .collect();
+    let faites = nouvelles.iter().filter(|t| t.etat == "completed").count();
+    etat.taches = nouvelles.clone();
+    Sortie {
+        texte: "Liste des étapes mise à jour. Continuez, et tenez-la à jour.".to_string(),
+        erreur: false,
+        apercu: format!("{faites} sur {} faite{}", nouvelles.len(), if faites > 1 { "s" } else { "" }),
+        vue: Vue::Taches(nouvelles),
+    }
+}
+
+// ------------------------------------------------------------------------------------------ aiguillage
+
+pub fn executer(
+    cfg: &Config,
+    etat: &mut EtatOutils,
+    http: &ureq::Agent,
+    annule: &Arc<AtomicBool>,
+    nom: &str,
+    args: &Value,
+) -> Sortie {
+    match nom {
+        "Read" => lire(cfg, etat, args),
+        "Write" | "Edit" => ecrire_ou_modifier(cfg, etat, nom, args),
+        "Glob" => lister(cfg, args, annule),
+        "Grep" => chercher(cfg, args, annule),
+        "Shell" => {
+            let Some(c) = chaine(args, "command").filter(|c| !c.trim().is_empty()) else {
+                return Sortie::echec("Il manque command.");
+            };
+            lancer_commande(cfg, c, entier(args, "timeout_ms"), annule)
+        }
+        "TodoWrite" => taches(etat, args),
+        "WebFetch" => page_web(http, args),
+        autre => Sortie::echec(format!(
+            "L'outil « {autre} » n'existe pas. Outils disponibles : Read, Write, Edit, Glob, Grep, Shell, TodoWrite, WebFetch, Agent."
+        )),
+    }
+}
+
+/// Ramène les noms proches (ceux d'autres outils connus des modèles) vers les nôtres.
+pub fn nom_canonique(nom: &str) -> String {
+    let n = nom.trim().to_lowercase().replace(['-', ' '], "_");
+    let n = n.rsplit(['.', ':']).next().unwrap_or(&n).to_string();
+    match n.as_str() {
+        "read" | "read_file" | "view" | "cat" | "lire" => "Read",
+        "write" | "write_file" | "create_file" | "ecrire" => "Write",
+        "edit" | "edit_file" | "str_replace" | "str_replace_editor" | "replace" | "modifier" => "Edit",
+        "glob" | "list_files" | "find_files" | "ls" | "lister" => "Glob",
+        "grep" | "search" | "search_files" | "chercher" => "Grep",
+        "shell" | "bash" | "powershell" | "run_command" | "execute_command" | "terminal" | "commande" => "Shell",
+        "todowrite" | "todo_write" | "todo" | "update_todos" => "TodoWrite",
+        "webfetch" | "web_fetch" | "fetch" | "fetch_url" => "WebFetch",
+        "agent" | "task" | "subagent" => "Agent",
+        _ => return nom.to_string(),
+    }
+    .to_string()
+}
+
+#[cfg(test)]
+#[path = "essais_outils.rs"]
+mod essais;

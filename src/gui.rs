@@ -1,0 +1,1117 @@
+//! La fenêtre graphique (sous-module de ui.rs) : les conversations à gauche, la discussion au centre,
+//! les informations à droite. Toute la logique vient de `App` ; ce fichier ne fait que dessiner et écouter.
+
+use super::{App, Bloc, Cmd, EtatMoteur, EtatOutil, COMMANDES, VERSION};
+use crate::agent::seuil_compactage;
+use crate::config::{Mode, EFFORTS};
+use crate::permissions::Decision;
+use crate::session;
+use crate::tools::{self, LigneDiff, Tache, Vue};
+use eframe::egui::{self, Color32, RichText};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const FOND: Color32 = Color32::from_rgb(31, 31, 30);
+const FOND_COTE: Color32 = Color32::from_rgb(24, 24, 23);
+const CARTE: Color32 = Color32::from_rgb(42, 42, 40);
+const BORD: Color32 = Color32::from_rgb(60, 60, 57);
+const TEXTE: Color32 = Color32::from_rgb(233, 231, 225);
+const GRIS: Color32 = Color32::from_rgb(156, 154, 146);
+const SOMBRE: Color32 = Color32::from_rgb(110, 108, 102);
+const ACCENT: Color32 = Color32::from_rgb(110, 196, 170);
+const VERT: Color32 = Color32::from_rgb(120, 200, 120);
+const ROUGE: Color32 = Color32::from_rgb(236, 112, 112);
+const JAUNE: Color32 = Color32::from_rgb(230, 190, 110);
+const BLEU: Color32 = Color32::from_rgb(130, 180, 240);
+const VIOLET: Color32 = Color32::from_rgb(190, 155, 235);
+
+const LARGEUR_DISCUSSION: f32 = 780.0;
+/// Nombre de dessins avant de prendre l'image de contrôle.
+const DESSINS_AVANT_IMAGE: u32 = 120;
+
+/// Ce que la personne a fait dans la fenêtre pendant un dessin ; appliqué une fois le dessin fini.
+enum Action {
+    Envoyer,
+    Commande(String),
+    Reprendre(PathBuf),
+    Accord(Decision),
+    Interrompre,
+    Effort(String),
+    Mode(Mode),
+    ChoisirDossier,
+    JoindreImage,
+    Montrer(String),
+    Completer(String),
+    Exemple(String),
+}
+
+pub struct Fenetre {
+    app: App,
+    texte: String,
+    image: Option<PathBuf>,
+    dessins: u32,
+    image_demandee: bool,
+    erreur_image: Arc<Mutex<Option<String>>>,
+    conversations: Vec<session::Resume>,
+    dossiers: Vec<PathBuf>,
+    listes_lues: Option<Instant>,
+    choix_menu: usize,
+    focus_voulu: bool,
+}
+
+fn milliers(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1} M", n as f64 / 1_000_000.0).replace('.', ",")
+    } else if n >= 1_000 {
+        format!("{:.1} k", n as f64 / 1_000.0).replace('.', ",")
+    } else {
+        n.to_string()
+    }
+}
+
+fn duree(depuis: &Instant) -> String {
+    let s = depuis.elapsed().as_secs();
+    if s >= 60 {
+        format!("{} min {:02} s", s / 60, s % 60)
+    } else {
+        format!("{s} s")
+    }
+}
+
+fn nom_court(p: &std::path::Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string())
+}
+
+fn carte() -> egui::Frame {
+    egui::Frame::new().fill(CARTE).stroke(egui::Stroke::new(1.0, BORD)).corner_radius(8).inner_margin(egui::Margin::same(10))
+}
+
+fn petit(texte: impl Into<String>, couleur: Color32) -> RichText {
+    RichText::new(texte).size(12.5).color(couleur)
+}
+
+/// Une rangée cliquable sur toute la largeur, texte à gauche, coupé s'il est trop long.
+fn rangee(ui: &mut egui::Ui, actif: bool, texte: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        ui.add(egui::SelectableLabel::new(actif, texte))
+    })
+    .inner
+}
+
+fn titre_section(ui: &mut egui::Ui, texte: &str) {
+    ui.add_space(10.0);
+    ui.label(RichText::new(texte).size(12.5).color(GRIS).strong());
+    ui.add_space(2.0);
+}
+
+/// Une petite icône pour la fenêtre : un losange clair sur fond sombre.
+fn icone() -> egui::IconData {
+    let n = 48usize;
+    let mut rgba = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        for x in 0..n {
+            let dx = (x as f32 - 23.5).abs();
+            let dy = (y as f32 - 23.5).abs();
+            let c = if dx + dy < 15.0 { ACCENT } else { FOND_COTE };
+            rgba.extend_from_slice(&[c.r(), c.g(), c.b(), 255]);
+        }
+    }
+    egui::IconData { rgba, width: n as u32, height: n as u32 }
+}
+
+fn polices(ctx: &egui::Context) {
+    let mut f = egui::FontDefinitions::default();
+    let dossier = std::env::var("WINDIR").map(|w| format!("{w}\\Fonts")).unwrap_or_else(|_| "C:\\Windows\\Fonts".to_string());
+    let gras = egui::FontFamily::Name("gras".into());
+    // La famille « gras » doit toujours exister : sans la police grasse de Windows, elle reprend la police courante.
+    let courantes = f.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    f.families.insert(gras.clone(), courantes);
+    for (nom, fichier, famille) in [
+        ("segoe", "segoeui.ttf", egui::FontFamily::Proportional),
+        ("segoe-gras", "seguisb.ttf", gras),
+        ("consolas", "consola.ttf", egui::FontFamily::Monospace),
+    ] {
+        if let Ok(octets) = std::fs::read(format!("{dossier}\\{fichier}")) {
+            f.font_data.insert(nom.to_string(), Arc::new(egui::FontData::from_owned(octets)));
+            f.families.entry(famille).or_default().insert(0, nom.to_string());
+        }
+    }
+    // Les petits symboles (losanges, cases à cocher, flèches) manquent aux polices de texte : une police de
+    // symboles de Windows les fournit, en dernier recours, dans les trois familles.
+    if let Ok(octets) = std::fs::read(format!("{dossier}\\seguisym.ttf")) {
+        f.font_data.insert("symboles".to_string(), Arc::new(egui::FontData::from_owned(octets)));
+        for famille in [egui::FontFamily::Proportional, egui::FontFamily::Monospace, egui::FontFamily::Name("gras".into())] {
+            f.families.entry(famille).or_default().push("symboles".to_string());
+        }
+    }
+    ctx.set_fonts(f);
+}
+
+fn style(ctx: &egui::Context) {
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = FOND;
+    v.window_fill = CARTE;
+    v.extreme_bg_color = Color32::from_rgb(20, 20, 19);
+    v.faint_bg_color = CARTE;
+    v.override_text_color = Some(TEXTE);
+    v.selection.bg_fill = Color32::from_rgb(52, 86, 76);
+    v.selection.stroke = egui::Stroke::new(1.0, TEXTE);
+    v.hyperlink_color = BLEU;
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORD);
+    v.widgets.inactive.weak_bg_fill = CARTE;
+    v.widgets.inactive.bg_fill = CARTE;
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(54, 54, 51);
+    v.widgets.active.weak_bg_fill = Color32::from_rgb(62, 62, 58);
+    ctx.set_visuals(v);
+    ctx.style_mut(|s| {
+        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        s.spacing.button_padding = egui::vec2(10.0, 5.0);
+        for (genre, taille) in [
+            (egui::TextStyle::Body, 14.5),
+            (egui::TextStyle::Button, 14.0),
+            (egui::TextStyle::Small, 12.0),
+            (egui::TextStyle::Monospace, 13.0),
+            (egui::TextStyle::Heading, 19.0),
+        ] {
+            if let Some(f) = s.text_styles.get_mut(&genre) {
+                f.size = taille;
+            }
+        }
+    });
+}
+
+// ------------------------------------------------------------------------------------------ texte mis en forme
+
+/// Une ligne avec du **gras** et du `code`.
+fn en_ligne(texte: &str, taille: f32, couleur: Color32, tout_gras: bool) -> egui::text::LayoutJob {
+    let normal = |gras: bool| egui::TextFormat {
+        font_id: if gras { egui::FontId::new(taille, egui::FontFamily::Name("gras".into())) } else { egui::FontId::proportional(taille) },
+        color: couleur,
+        ..Default::default()
+    };
+    let code = egui::TextFormat { font_id: egui::FontId::monospace(taille - 1.0), color: BLEU, ..Default::default() };
+    let mut job = egui::text::LayoutJob::default();
+    let car: Vec<char> = texte.chars().collect();
+    let mut cour = String::new();
+    let mut gras = tout_gras;
+    let mut i = 0;
+    while i < car.len() {
+        if car[i] == '`' {
+            if let Some(fin) = car[i + 1..].iter().position(|&c| c == '`') {
+                if !cour.is_empty() {
+                    job.append(&std::mem::take(&mut cour), 0.0, normal(gras));
+                }
+                let c: String = car[i + 1..i + 1 + fin].iter().collect();
+                job.append(&c, 0.0, code.clone());
+                i += fin + 2;
+                continue;
+            }
+        }
+        if !tout_gras && car[i] == '*' && car.get(i + 1) == Some(&'*') {
+            let ouvre = !gras && car[i + 2..].windows(2).any(|p| p == ['*', '*']);
+            if gras || ouvre {
+                if !cour.is_empty() {
+                    job.append(&std::mem::take(&mut cour), 0.0, normal(gras));
+                }
+                gras = !gras;
+                i += 2;
+                continue;
+            }
+        }
+        cour.push(car[i]);
+        i += 1;
+    }
+    if !cour.is_empty() {
+        job.append(&cour, 0.0, normal(gras));
+    }
+    job
+}
+
+fn bloc_code(ui: &mut egui::Ui, code: &str) {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(22, 22, 21))
+        .stroke(egui::Stroke::new(1.0, BORD))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(RichText::new(code.trim_end()).monospace().color(Color32::from_rgb(200, 215, 235))).wrap());
+        });
+}
+
+/// Markdown simple : titres, listes, citations, blocs de code.
+fn markdown(ui: &mut egui::Ui, texte: &str) {
+    let mut en_code = false;
+    let mut code = String::new();
+    for ligne in texte.lines() {
+        let rognee = ligne.trim_start();
+        if rognee.starts_with("```") {
+            if en_code {
+                bloc_code(ui, &code);
+                code.clear();
+            }
+            en_code = !en_code;
+            continue;
+        }
+        if en_code {
+            code.push_str(&ligne.replace('\t', "    "));
+            code.push('\n');
+            continue;
+        }
+        if rognee.is_empty() {
+            ui.add_space(4.0);
+            continue;
+        }
+        let retrait = ((ligne.len() - rognee.len()) as f32 * 4.0).min(60.0);
+        if let Some(t) = rognee.strip_prefix('#') {
+            let niveau = 1 + t.chars().take_while(|&c| c == '#').count();
+            let taille = match niveau {
+                1 => 20.0,
+                2 => 17.5,
+                _ => 15.5,
+            };
+            ui.add_space(4.0);
+            ui.label(en_ligne(t.trim_start_matches('#').trim(), taille, TEXTE, true));
+            continue;
+        }
+        if let Some(c) = rognee.strip_prefix("> ") {
+            ui.horizontal_top(|ui| {
+                ui.add_space(retrait + 6.0);
+                ui.label(en_ligne(c, 14.5, GRIS, false));
+            });
+            continue;
+        }
+        let puce = rognee.strip_prefix("- ").or_else(|| rognee.strip_prefix("* ")).or_else(|| rognee.strip_prefix("+ "));
+        let chiffres = rognee.chars().take_while(|c| c.is_ascii_digit()).count();
+        let numero = (chiffres > 0 && chiffres <= 3 && rognee[chiffres..].starts_with(". ")).then(|| (&rognee[..chiffres + 1], &rognee[chiffres + 2..]));
+        if puce.is_some() || numero.is_some() {
+            let (marque, contenu) = match (puce, numero) {
+                (Some(c), _) => ("•", c),
+                (_, Some((n, c))) => (n, c),
+                _ => unreachable!(),
+            };
+            ui.horizontal_top(|ui| {
+                ui.add_space(retrait + 6.0);
+                ui.label(RichText::new(marque).color(ACCENT));
+                ui.add(egui::Label::new(en_ligne(contenu, 14.5, TEXTE, false)).wrap());
+            });
+            continue;
+        }
+        ui.add(egui::Label::new(en_ligne(ligne.trim_end(), 14.5, TEXTE, false)).wrap());
+    }
+    if en_code && !code.is_empty() {
+        bloc_code(ui, &code);
+    }
+}
+
+fn diff(ui: &mut egui::Ui, lignes: &[LigneDiff], max: usize) {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(22, 22, 21))
+        .stroke(egui::Stroke::new(1.0, BORD))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for l in lignes.iter().take(max) {
+                if l.signe == '~' {
+                    ui.label(RichText::new("      ⋯").monospace().color(SOMBRE));
+                    continue;
+                }
+                let (c, fond) = match l.signe {
+                    '+' => (VERT, Some(Color32::from_rgb(28, 46, 32))),
+                    '-' => (ROUGE, Some(Color32::from_rgb(54, 30, 30))),
+                    _ => (GRIS, None),
+                };
+                let texte = format!("{:>4} {} {}", l.numero, l.signe, l.texte.replace('\t', "    "));
+                let mut r = RichText::new(texte).monospace().color(c);
+                if let Some(f) = fond {
+                    r = r.background_color(f);
+                }
+                ui.add(egui::Label::new(r).truncate());
+            }
+            if lignes.len() > max {
+                ui.label(RichText::new(format!("      … {} lignes de plus", lignes.len() - max)).monospace().color(SOMBRE));
+            }
+        });
+}
+
+fn etapes(ui: &mut egui::Ui, liste: &[Tache]) {
+    for t in liste {
+        let (case, c) = match t.etat.as_str() {
+            "completed" => ("☑", GRIS),
+            "in_progress" => ("◐", ACCENT),
+            _ => ("☐", TEXTE),
+        };
+        ui.horizontal_top(|ui| {
+            ui.label(RichText::new(case).color(c));
+            ui.add(egui::Label::new(RichText::new(&t.texte).color(c)).wrap());
+        });
+    }
+}
+
+// ------------------------------------------------------------------------------------------ la fenêtre
+
+impl Fenetre {
+    fn nouvelle(cc: &eframe::CreationContext<'_>, app: App, image: Option<PathBuf>, erreur_image: Arc<Mutex<Option<String>>>) -> Fenetre {
+        polices(&cc.egui_ctx);
+        style(&cc.egui_ctx);
+        Fenetre {
+            app,
+            texte: String::new(),
+            image,
+            dessins: 0,
+            image_demandee: false,
+            erreur_image,
+            conversations: Vec::new(),
+            dossiers: Vec::new(),
+            listes_lues: None,
+            choix_menu: 0,
+            focus_voulu: true,
+        }
+    }
+
+    fn relire_listes(&mut self) {
+        if self.listes_lues.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+            return;
+        }
+        self.listes_lues = Some(Instant::now());
+        self.conversations = session::lister(&self.app.cfg.cwd).into_iter().take(40).collect();
+        let ici = tools::cle(&self.app.cfg.cwd);
+        self.dossiers = session::dossiers_connus().into_iter().filter(|d| tools::cle(d) != ici).take(12).collect();
+    }
+
+    fn menu(&self) -> Vec<(&'static str, &'static str)> {
+        let t = self.texte.trim_start();
+        if !t.starts_with('/') || t.contains(char::is_whitespace) {
+            return Vec::new();
+        }
+        let t = t.to_lowercase();
+        COMMANDES.iter().filter(|(c, _)| c.starts_with(&t)).copied().collect()
+    }
+
+    fn etat_moteur(&self) -> (String, Color32, Option<String>) {
+        let app = &self.app;
+        if app.pret() {
+            return (if app.moteur.is_some() { "prêt · lancé par Atelier".to_string() } else { "prêt".to_string() }, VERT, None);
+        }
+        match &app.etat_moteur {
+            EtatMoteur::Preparation => ("recherche du moteur…".to_string(), JAUNE, None),
+            EtatMoteur::Demarrage { depuis, ligne } => {
+                let l = ligne.trim().trim_start_matches("[strata]").trim();
+                let l = if l.is_empty() { "Le chargement prend une à trois minutes ; l'ordinateur peut ralentir." } else { l };
+                (format!("le modèle se charge… {}", duree(depuis)), JAUNE, Some(l.to_string()))
+            }
+            EtatMoteur::Attente { depuis } => (format!("un moteur déjà lancé se charge… {}", duree(depuis)), JAUNE, None),
+            EtatMoteur::Bloque(t) => ("non lancé : carte graphique prise".to_string(), ROUGE, Some(t.clone())),
+            EtatMoteur::Impossible(t) => ("le moteur n'a pas démarré".to_string(), ROUGE, Some(t.clone())),
+            EtatMoteur::Rien => match (&app.sante, app.sante_connue) {
+                (Some(_), _) => ("le modèle se charge…".to_string(), JAUNE, None),
+                (None, true) => ("arrêté".to_string(), ROUGE, None),
+                (None, false) => ("vérification…".to_string(), GRIS, None),
+            },
+        }
+    }
+
+    // -------------------------------------------------------------------------------------- à gauche
+
+    fn panneau_gauche(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("◆").color(ACCENT).size(16.0));
+            ui.label(en_ligne("Atelier", 16.0, TEXTE, true));
+            ui.label(petit(VERSION, SOMBRE));
+        });
+        ui.add_space(6.0);
+        if ui.add_sized([ui.available_width(), 30.0], egui::Button::new("+  Nouvelle conversation")).clicked() {
+            actions.push(Action::Commande("/nouveau".to_string()));
+        }
+        let titre_en_cours = self.app.blocs.iter().find_map(|e| match &e.bloc {
+            Bloc::Personne(t) => Some(t.split_whitespace().collect::<Vec<_>>().join(" ")),
+            _ => None,
+        });
+        let bas = 96.0;
+        egui::ScrollArea::vertical().id_salt("conversations").auto_shrink([false, false]).max_height((ui.available_height() - bas).max(80.0)).show(ui, |ui| {
+            titre_section(ui, &nom_court(&self.app.cfg.cwd));
+            if self.conversations.is_empty() {
+                ui.label(petit("Aucune conversation enregistrée dans ce dossier.", SOMBRE));
+            }
+            for r in &self.conversations {
+                let actif = titre_en_cours.as_deref().is_some_and(|t| !r.titre.is_empty() && t.starts_with(r.titre.trim_end()));
+                let titre = if r.titre.is_empty() { "(sans titre)" } else { r.titre.as_str() };
+                let rep = rangee(ui, actif, RichText::new(titre).size(13.5))
+                    .on_hover_text(format!("{} · {} messages", session::age(r.quand), r.messages));
+                if rep.clicked() && !actif {
+                    actions.push(Action::Reprendre(r.fichier.clone()));
+                }
+            }
+            if !self.dossiers.is_empty() {
+                titre_section(ui, "Autres dossiers");
+                for d in &self.dossiers {
+                    let rep = rangee(ui, false, RichText::new(format!("📁  {}", nom_court(d))).size(13.5).color(GRIS))
+                        .on_hover_text(d.display().to_string());
+                    if rep.clicked() {
+                        actions.push(Action::Commande(format!("/dossier {}", d.display())));
+                    }
+                }
+            }
+        });
+        // tout en bas : le moteur
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(8.0);
+            let (etat, couleur, _) = self.etat_moteur();
+            ui.horizontal(|ui| {
+                if self.app.pret() || self.app.en_demarrage() {
+                    if self.app.moteur.is_some() && ui.small_button("Arrêter le moteur").clicked() {
+                        actions.push(Action::Commande("/arreter".to_string()));
+                    }
+                } else if ui.small_button("Lancer le moteur").clicked() {
+                    actions.push(Action::Commande("/demarrer".to_string()));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("●").color(couleur).size(11.0));
+                ui.add(egui::Label::new(petit(etat, GRIS)).truncate());
+            });
+            ui.label(petit(format!("{} · moteur", self.app.cfg.nom_affiche), TEXTE));
+            ui.separator();
+        });
+    }
+
+    // -------------------------------------------------------------------------------------- à droite
+
+    fn panneau_droit(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let app = &self.app;
+        egui::ScrollArea::vertical().id_salt("infos").auto_shrink([false, false]).show(ui, |ui| {
+            titre_section(ui, "Environnement");
+            ui.label(RichText::new("💻  Cet ordinateur").size(13.5));
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(RichText::new(format!("📁  {}", nom_court(&app.cfg.cwd))).size(13.5)).truncate()).on_hover_text(app.cfg.cwd.display().to_string());
+            });
+            ui.label(petit(app.cfg.cwd.display().to_string(), SOMBRE));
+            if ui.small_button("Changer de dossier…").clicked() {
+                actions.push(Action::ChoisirDossier);
+            }
+            let memoire = crate::agent::fichiers_memoire(&app.cfg);
+            if !memoire.is_empty() {
+                ui.add_space(4.0);
+                ui.label(RichText::new("📄  Consignes lues au début").size(13.5));
+                for f in &memoire {
+                    ui.add(egui::Label::new(petit(format!("    {}", nom_court(f)), GRIS)).truncate()).on_hover_text(f.display().to_string());
+                }
+            }
+
+            titre_section(ui, "Moteur");
+            let (etat, couleur, detail) = self.etat_moteur();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("●").color(couleur).size(11.0));
+                ui.add(egui::Label::new(RichText::new(etat).size(13.5)).wrap());
+            });
+            if let Some(d) = detail {
+                ui.add(egui::Label::new(petit(d, GRIS)).wrap());
+            }
+            ui.label(petit(app.cfg.base_url.trim_start_matches("http://"), SOMBRE));
+
+            titre_section(ui, "Mémoire du modèle");
+            let max = app.cfg.max_context.max(1);
+            let seuil = seuil_compactage(&app.cfg);
+            let utilise = app.usage.map(|u| u.prompt + u.reponse).unwrap_or(0);
+            ui.horizontal(|ui| {
+                ui.label(en_ligne(&format!("{} % utilisé", utilise * 100 / max), 13.5, TEXTE, true));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(petit(format!("{} / {}", milliers(utilise), milliers(max)), GRIS));
+                });
+            });
+            let (zone, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 5.0), egui::Sense::hover());
+            ui.painter().rect_filled(zone, 2, BORD);
+            let mut pleine = zone;
+            pleine.set_width(zone.width() * (utilise as f32 / max as f32).clamp(0.0, 1.0));
+            ui.painter().rect_filled(pleine, 2, if utilise >= seuil { JAUNE } else { ACCENT });
+            // le trait du résumé automatique
+            let x = zone.left() + zone.width() * (seuil as f32 / max as f32).clamp(0.0, 1.0);
+            ui.painter().vline(x, zone.top() - 2.0..=zone.bottom() + 2.0, egui::Stroke::new(1.0, GRIS));
+            ui.add_space(2.0);
+            let ligne = |ui: &mut egui::Ui, nom: &str, valeur: String| {
+                ui.horizontal(|ui| {
+                    ui.label(petit(nom, GRIS));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(petit(valeur, TEXTE));
+                    });
+                });
+            };
+            ligne(ui, "Résumé automatique à", format!("{} ({} %)", milliers(seuil), seuil * 100 / max));
+            if let Some(u) = app.usage {
+                ligne(ui, "Lu au dernier envoi", milliers(u.prompt));
+                ligne(ui, "  dont déjà en mémoire", milliers(u.en_cache));
+                ligne(ui, "Écrit", milliers(u.reponse));
+                ligne(ui, "  dont réflexion", milliers(u.reflexion));
+            }
+            if let Some(v) = app.vitesse {
+                ligne(ui, "Vitesse", format!("{v:.0} jetons/s"));
+            }
+            if utilise > 0 && !app.occupe && ui.small_button("Résumer maintenant").clicked() {
+                actions.push(Action::Commande("/compacter".to_string()));
+            }
+
+            // les étapes du travail en cours (la dernière liste tenue par le modèle)
+            let derniere = app.blocs.iter().rev().find_map(|e| match &e.bloc {
+                Bloc::Outil { vue: Vue::Taches(t), .. } if !t.is_empty() => Some(t),
+                _ => None,
+            });
+            if let Some(t) = derniere {
+                titre_section(ui, "Étapes");
+                etapes(ui, t);
+            }
+
+            // les fichiers écrits pendant la conversation
+            let mut fichiers: Vec<(String, usize, usize)> = Vec::new();
+            for e in &app.blocs {
+                if let Bloc::Outil { resume, vue: Vue::Diff { ajouts, retraits, .. }, .. } = &e.bloc {
+                    let chemin = resume.split_once('(').map(|(_, r)| r.trim_end_matches(')').to_string()).unwrap_or_else(|| resume.clone());
+                    match fichiers.iter_mut().find(|f| f.0 == chemin) {
+                        Some(f) => {
+                            f.1 += ajouts;
+                            f.2 += retraits;
+                        }
+                        None => fichiers.push((chemin, *ajouts, *retraits)),
+                    }
+                }
+            }
+            if !fichiers.is_empty() {
+                titre_section(ui, "Fichiers modifiés");
+                for (chemin, plus, moins) in &fichiers {
+                    ui.horizontal(|ui| {
+                        let nom = chemin.rsplit(['/', '\\']).next().unwrap_or(chemin);
+                        if ui.add(egui::Label::new(RichText::new(format!("📄  {nom}")).size(13.5)).truncate().sense(egui::Sense::click())).on_hover_text(format!("{chemin}\nCliquer pour le montrer dans l'explorateur")).clicked() {
+                            actions.push(Action::Montrer(chemin.clone()));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(petit(format!("−{moins}"), ROUGE));
+                            ui.label(petit(format!("+{plus}"), VERT));
+                        });
+                    });
+                }
+            }
+            ui.add_space(12.0);
+        });
+    }
+
+    // -------------------------------------------------------------------------------------- au centre
+
+    fn accueil(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.add_space((ui.available_height() * 0.18).max(20.0));
+        ui.label(en_ligne("Que voulez-vous faire ?", 24.0, TEXTE, true));
+        ui.add_space(2.0);
+        ui.label(RichText::new("Écrivez votre demande en français, en bas. L'assistant lit, modifie et fait tourner les fichiers du dossier, et vous demande votre accord avant de changer quoi que ce soit.").color(GRIS));
+        ui.add_space(12.0);
+        for ex in [
+            "Explique-moi ce que fait ce projet",
+            "Trouve pourquoi le programme plante au démarrage et corrige-le",
+            "Ajoute un bouton « Exporter » et vérifie que tout se construit",
+        ] {
+            if ui.add(egui::Button::new(RichText::new(format!("›  {ex}")).color(TEXTE)).fill(CARTE).corner_radius(8).min_size(egui::vec2(0.0, 30.0))).clicked() {
+                actions.push(Action::Exemple(ex.to_string()));
+            }
+        }
+        ui.add_space(12.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(petit(format!("Dossier de travail : {}", self.app.cfg.cwd.display()), GRIS));
+            if ui.small_button("Choisir un autre dossier…").clicked() {
+                actions.push(Action::ChoisirDossier);
+            }
+        });
+    }
+
+    fn bloc(&self, ui: &mut egui::Ui, numero: usize, bloc: &Bloc) {
+        match bloc {
+            Bloc::Personne(t) => {
+                ui.add_space(6.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    egui::Frame::new().fill(CARTE).corner_radius(12).inner_margin(egui::Margin::symmetric(14, 9)).show(ui, |ui| {
+                        ui.set_max_width(ui.available_width() * 0.8);
+                        ui.add(egui::Label::new(RichText::new(t).color(TEXTE)).wrap());
+                    });
+                });
+                ui.add_space(6.0);
+            }
+            Bloc::Texte(t) => markdown(ui, t.trim_end()),
+            Bloc::Reflexion { texte, debut, secondes } => {
+                let titre = match secondes {
+                    Some(s) => format!("A réfléchi {s} s"),
+                    None => format!("Réfléchit… {} s", debut.elapsed().as_secs()),
+                };
+                egui::CollapsingHeader::new(RichText::new(titre).color(VIOLET).size(13.5).italics())
+                    .id_salt(("reflexion", numero))
+                    .default_open(self.app.montrer_reflexion)
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(texte.trim()).color(GRIS).size(13.5).italics()).wrap());
+                    });
+            }
+            Bloc::Outil { resume, etat, apercu, vue, .. } => {
+                let (puce, c) = match etat {
+                    EtatOutil::EnCours => ("◇", JAUNE),
+                    EtatOutil::Ok => ("◆", ACCENT),
+                    EtatOutil::Echec => ("◆", ROUGE),
+                };
+                let ligne = |ui: &mut egui::Ui| {
+                    ui.label(RichText::new(puce).color(c).size(12.0));
+                    ui.add(egui::Label::new(RichText::new(resume).color(GRIS).size(13.5)).truncate());
+                };
+                match vue {
+                    Vue::Diff { lignes, ajouts, retraits } => {
+                        let titre = format!("{puce}  {resume}    +{ajouts} −{retraits}");
+                        egui::CollapsingHeader::new(RichText::new(titre).color(GRIS).size(13.5)).id_salt(("diff", numero)).default_open(lignes.len() <= 14).show(ui, |ui| diff(ui, lignes, 60));
+                    }
+                    Vue::Taches(t) => {
+                        ui.horizontal(ligne);
+                        ui.indent(("etapes", numero), |ui| etapes(ui, t));
+                    }
+                    Vue::Rien => {
+                        ui.horizontal(|ui| {
+                            ligne(ui);
+                        });
+                        if !apercu.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(18.0);
+                                ui.add(egui::Label::new(petit(apercu, if *etat == EtatOutil::Echec { ROUGE } else { SOMBRE })).truncate());
+                            });
+                        }
+                    }
+                }
+            }
+            Bloc::Info(t) => {
+                ui.add(egui::Label::new(RichText::new(t).color(GRIS).size(13.5)).wrap());
+            }
+            Bloc::Erreur(t) => {
+                egui::Frame::new().fill(Color32::from_rgb(52, 30, 30)).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(format!("✗  {t}")).color(ROUGE)).wrap());
+                });
+            }
+        }
+    }
+
+    fn discussion(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let dispo = ui.available_width();
+        let largeur = dispo.min(LARGEUR_DISCUSSION) - 32.0;
+        let marge = ((dispo - largeur) / 2.0).max(8.0);
+        egui::ScrollArea::vertical().id_salt("discussion").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.add_space(marge);
+                ui.vertical(|ui| {
+                    ui.set_width(largeur);
+                    if self.app.blocs.is_empty() {
+                        self.accueil(ui, actions);
+                    } else {
+                        ui.add_space(10.0);
+                        for (i, e) in self.app.blocs.iter().enumerate() {
+                            self.bloc(ui, i, &e.bloc);
+                        }
+                        ui.add_space(16.0);
+                    }
+                });
+            });
+        });
+    }
+
+    fn accord(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let Some(a) = &self.app.accord else { return };
+        egui::Frame::new().fill(CARTE).stroke(egui::Stroke::new(1.0, JAUNE)).corner_radius(10).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(petit("Votre accord est demandé", JAUNE));
+            ui.label(en_ligne(&a.demande.resume, 14.5, TEXTE, true));
+            match &a.demande.vue {
+                Vue::Diff { lignes, ajouts, retraits } => {
+                    ui.label(petit(format!("{}    +{ajouts} −{retraits}", a.demande.detail), GRIS));
+                    egui::ScrollArea::vertical().id_salt("accord-diff").max_height(220.0).show(ui, |ui| diff(ui, lignes, 200));
+                }
+                _ => {
+                    let (commande, explication) = a.demande.detail.split_once("\n\n").unwrap_or((a.demande.detail.as_str(), ""));
+                    egui::ScrollArea::vertical().id_salt("accord-detail").max_height(160.0).show(ui, |ui| bloc_code(ui, commande));
+                    if !explication.is_empty() {
+                        ui.add(egui::Label::new(petit(explication, GRIS)).wrap());
+                    }
+                }
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(egui::Button::new(RichText::new("Oui").color(Color32::from_rgb(16, 30, 26))).fill(ACCENT)).clicked() {
+                    actions.push(Action::Accord(Decision::Oui));
+                }
+                if let Some(t) = &a.demande.toujours {
+                    if ui.button(t).clicked() {
+                        actions.push(Action::Accord(Decision::OuiToujours));
+                    }
+                }
+                if ui.button("Non, et dire quoi faire à la place").clicked() {
+                    actions.push(Action::Accord(Decision::Non));
+                }
+            });
+        });
+        ui.add_space(6.0);
+    }
+
+    fn bas(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let dispo = ui.available_width();
+        let largeur = dispo.min(LARGEUR_DISCUSSION) - 32.0;
+        let marge = ((dispo - largeur) / 2.0).max(8.0);
+        let menu = self.menu();
+        ui.horizontal_top(|ui| {
+            ui.add_space(marge);
+            ui.vertical(|ui| {
+                ui.set_width(largeur);
+                ui.add_space(4.0);
+                // ce que fait l'assistant en ce moment
+                if self.app.occupe {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(14.0).color(ACCENT));
+                        ui.add(egui::Label::new(RichText::new(&self.app.activite).size(13.5)).truncate());
+                        ui.label(petit(format!("{} s", self.app.debut_tour.elapsed().as_secs()), GRIS));
+                        if let Some(v) = self.app.vitesse {
+                            ui.label(petit(format!("· {v:.0} jetons/s"), GRIS));
+                        }
+                    });
+                }
+                for t in self.app.file.iter().take(3) {
+                    ui.add(egui::Label::new(petit(format!("↳ à suivre : {}", t.replace('\n', " ")), SOMBRE)).truncate());
+                }
+                self.accord(ui, actions);
+
+                // les commandes « / » qui correspondent à ce qui est tapé
+                if !menu.is_empty() && self.app.accord.is_none() {
+                    let choisi = self.choix_menu.min(menu.len() - 1);
+                    carte().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for (i, (c, d)) in menu.iter().enumerate().take(9) {
+                            let rep = rangee(ui, i == choisi, en_ligne(&format!("`{c}`   {d}"), 13.5, if i == choisi { TEXTE } else { GRIS }, false));
+                            if rep.clicked() {
+                                actions.push(Action::Completer((*c).to_string()));
+                            }
+                        }
+                    });
+                }
+
+                // la zone de saisie
+                egui::Frame::new().fill(CARTE).stroke(egui::Stroke::new(1.0, BORD)).corner_radius(12).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new("+").size(18.0).color(GRIS)).frame(false)).on_hover_text("Joindre une image").clicked() {
+                            actions.push(Action::JoindreImage);
+                        }
+                        let invite = if self.app.accord.is_some() {
+                            "Répondez d'abord à la demande d'accord ci-dessus"
+                        } else if self.app.occupe {
+                            "Vous pouvez déjà écrire la suite : elle partira à la fin du travail"
+                        } else if self.app.reprise.is_some() {
+                            "Tapez le numéro de la conversation à reprendre"
+                        } else {
+                            "Tapez / pour les commandes."
+                        };
+                        let champ = egui::TextEdit::multiline(&mut self.texte)
+                            .hint_text(RichText::new(invite).color(SOMBRE))
+                            .desired_rows(1)
+                            .desired_width((ui.available_width() - 44.0).max(80.0))
+                            .frame(false)
+                            .return_key(Some(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter)));
+                        let rep = ui.add(champ);
+                        if self.focus_voulu {
+                            rep.request_focus();
+                            self.focus_voulu = false;
+                        }
+                        if rep.has_focus() {
+                            let (entree, haut, bas, tab) = ui.input(|i| {
+                                (
+                                    i.key_pressed(egui::Key::Enter) && !i.modifiers.shift,
+                                    i.key_pressed(egui::Key::ArrowUp),
+                                    i.key_pressed(egui::Key::ArrowDown),
+                                    i.key_pressed(egui::Key::Tab),
+                                )
+                            });
+                            if !menu.is_empty() {
+                                let n = menu.len().min(9);
+                                let choisi = self.choix_menu.min(n - 1);
+                                if haut {
+                                    self.choix_menu = if choisi == 0 { n - 1 } else { choisi - 1 };
+                                }
+                                if bas {
+                                    self.choix_menu = (choisi + 1) % n;
+                                }
+                                if tab {
+                                    actions.push(Action::Completer(menu[choisi].0.to_string()));
+                                }
+                                if entree {
+                                    self.texte = menu[choisi].0.to_string();
+                                }
+                            }
+                            if entree {
+                                actions.push(Action::Envoyer);
+                            }
+                        }
+                        if rep.changed() {
+                            self.choix_menu = 0;
+                        }
+                        if self.app.occupe && self.texte.trim().is_empty() {
+                            if ui.add(egui::Button::new(RichText::new("■").color(TEXTE)).corner_radius(14).min_size(egui::vec2(28.0, 28.0))).on_hover_text("Interrompre (Échap)").clicked() {
+                                actions.push(Action::Interrompre);
+                            }
+                        } else if ui
+                            .add(egui::Button::new(RichText::new("↑").color(Color32::from_rgb(16, 30, 26)).size(16.0)).fill(ACCENT).corner_radius(14).min_size(egui::vec2(28.0, 28.0)))
+                            .on_hover_text("Envoyer (Entrée) · Maj+Entrée pour aller à la ligne")
+                            .clicked()
+                        {
+                            actions.push(Action::Envoyer);
+                        }
+                    });
+                });
+
+                // sous la saisie : le modèle, la réflexion, le mode d'accord
+                ui.horizontal(|ui| {
+                    match &self.app.note {
+                        Some((t, quand)) if quand.elapsed() < Duration::from_secs(3) => {
+                            ui.add(egui::Label::new(petit(t, JAUNE)).truncate());
+                        }
+                        _ => {}
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mode = self.app.mode();
+                        let c_mode = match mode {
+                            Mode::Normal => GRIS,
+                            Mode::AccepteModifs => VIOLET,
+                            Mode::Plan => BLEU,
+                            Mode::SansQuestion => JAUNE,
+                            Mode::ToutAutoriser => ROUGE,
+                        };
+                        egui::ComboBox::from_id_salt("mode").selected_text(petit(mode.nom(), c_mode)).show_ui(ui, |ui| {
+                            for m in [Mode::Normal, Mode::AccepteModifs, Mode::Plan, Mode::SansQuestion, Mode::ToutAutoriser] {
+                                if ui.selectable_label(m == mode, m.nom()).clicked() && m != mode {
+                                    actions.push(Action::Mode(m));
+                                }
+                            }
+                        });
+                        egui::ComboBox::from_id_salt("effort").selected_text(petit(format!("réflexion {}", self.app.cfg.effort), GRIS)).show_ui(ui, |ui| {
+                            for e in EFFORTS {
+                                let nom = match e {
+                                    "off" => "off · sans réflexion",
+                                    "low" => "low · courte",
+                                    "high" => "high · poussée",
+                                    _ => "xhigh · maximale",
+                                };
+                                if ui.selectable_label(self.app.cfg.effort == e, nom).clicked() {
+                                    actions.push(Action::Effort(e.to_string()));
+                                }
+                            }
+                        });
+                        ui.label(petit(&self.app.cfg.nom_affiche, TEXTE));
+                    });
+                });
+                ui.add_space(6.0);
+            });
+        });
+    }
+
+    // -------------------------------------------------------------------------------------- actions
+
+    fn appliquer(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::Envoyer => {
+                let texte = std::mem::take(&mut self.texte);
+                if texte.trim().is_empty() {
+                    return;
+                }
+                self.app.saisie.mettre(texte.trim());
+                self.app.valider();
+                // si l'appli a rendu le texte (rien n'a pu partir), il revient dans la zone de saisie
+                if !self.app.saisie.car.is_empty() {
+                    self.texte = self.app.saisie.texte();
+                    self.app.saisie.vider();
+                }
+                self.listes_lues = None;
+                self.focus_voulu = true;
+            }
+            Action::Commande(c) => {
+                if c.starts_with("/dossier ") {
+                    self.listes_lues = None;
+                }
+                self.app.commande(&c);
+                if c.starts_with("/dossier ") {
+                    crate::config::retenir_dossier(&self.app.cfg.cwd);
+                }
+                self.listes_lues = None;
+            }
+            Action::Reprendre(fichier) => {
+                if self.app.libre() {
+                    let _ = self.app.tx_cmd.send(Cmd::Reprendre(fichier));
+                }
+            }
+            Action::Accord(d) => {
+                let non = d == Decision::Non;
+                self.app.repondre_accord(d);
+                if non {
+                    self.focus_voulu = true;
+                }
+            }
+            Action::Interrompre => self.app.interrompre(),
+            Action::Effort(e) => {
+                self.app.cfg.effort = e.clone();
+                let _ = self.app.tx_cmd.send(Cmd::Effort(e));
+            }
+            Action::Mode(m) => self.app.perms.lock().unwrap().mode = m,
+            Action::ChoisirDossier => {
+                if let Some(d) = rfd::FileDialog::new().set_title("Dossier de travail").set_directory(&self.app.cfg.cwd).pick_folder() {
+                    self.appliquer(ctx, Action::Commande(format!("/dossier {}", d.display())));
+                }
+            }
+            Action::JoindreImage => {
+                if let Some(f) = rfd::FileDialog::new().set_title("Image à montrer au modèle").add_filter("Images", &["png", "jpg", "jpeg", "gif", "bmp", "webp"]).pick_file() {
+                    if !self.texte.is_empty() && !self.texte.ends_with(char::is_whitespace) {
+                        self.texte.push(' ');
+                    }
+                    self.texte.push_str(&format!("\"{}\" ", f.display()));
+                    self.focus_voulu = true;
+                }
+            }
+            Action::Montrer(chemin) => {
+                let p = tools::resoudre(&self.app.cfg, &chemin);
+                let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+            }
+            Action::Completer(c) => {
+                self.texte = format!("{c} ");
+                self.choix_menu = 0;
+                self.focus_voulu = true;
+            }
+            Action::Exemple(t) => {
+                self.texte = t;
+                self.focus_voulu = true;
+            }
+        }
+    }
+
+    /// L'image de contrôle : après un nombre de dessins, la fenêtre se photographie, enregistre le PNG et se ferme.
+    fn image_de_controle(&mut self, ctx: &egui::Context) {
+        let Some(chemin) = self.image.clone() else { return };
+        self.dessins += 1;
+        ctx.request_repaint();
+        let recue = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(image) = recue {
+            let resultat = (|| -> Result<(), String> {
+                if let Some(parent) = chemin.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(parent).map_err(|e| format!("Dossier de l'image impossible à créer : {e}"))?;
+                }
+                let fichier = std::fs::File::create(&chemin).map_err(|e| format!("Fichier image impossible à créer : {e}"))?;
+                let mut enc = png::Encoder::new(std::io::BufWriter::new(fichier), image.width() as u32, image.height() as u32);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut w = enc.write_header().map_err(|e| format!("Écriture de l'image impossible : {e}"))?;
+                w.write_image_data(image.as_raw()).map_err(|e| format!("Écriture de l'image impossible : {e}"))
+            })();
+            *self.erreur_image.lock().unwrap() = resultat.err();
+            self.image = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.dessins >= DESSINS_AVANT_IMAGE && !self.image_demandee {
+            self.image_demandee = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
+        if self.dessins > DESSINS_AVANT_IMAGE + 600 {
+            *self.erreur_image.lock().unwrap() = Some("La fenêtre n'a pas pu se photographier.".to_string());
+            self.image = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
+impl eframe::App for Fenetre {
+    fn update(&mut self, ctx: &egui::Context, _cadre: &mut eframe::Frame) {
+        while let Ok(m) = self.app.rx_msg.try_recv() {
+            self.app.recevoir(m);
+            self.listes_lues = self.listes_lues.filter(|_| self.app.occupe);
+        }
+        self.app.surveiller_moteur();
+        if self.app.note.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(3)) {
+            self.app.note = None;
+        }
+        if self.app.quitter {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.relire_listes();
+        let mut actions: Vec<Action> = Vec::new();
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.app.accord.is_some() {
+                actions.push(Action::Accord(Decision::Non));
+            } else if self.app.occupe {
+                actions.push(Action::Interrompre);
+            }
+        }
+
+        let cote = egui::Frame::new().fill(FOND_COTE).inner_margin(egui::Margin::symmetric(10, 0));
+        egui::SidePanel::left("gauche").frame(cote).resizable(true).default_width(270.0).width_range(200.0..=420.0).show(ctx, |ui| self.panneau_gauche(ui, &mut actions));
+        egui::SidePanel::right("droite").frame(cote).resizable(true).default_width(290.0).width_range(220.0..=440.0).show(ctx, |ui| self.panneau_droit(ui, &mut actions));
+        let centre = egui::Frame::new().fill(FOND);
+        egui::TopBottomPanel::bottom("bas").frame(centre).show_separator_line(false).show(ctx, |ui| self.bas(ui, &mut actions));
+        egui::TopBottomPanel::top("haut").frame(centre.inner_margin(egui::Margin::symmetric(16, 8))).show(ctx, |ui| {
+            let titre = self.app.blocs.iter().find_map(|e| match &e.bloc {
+                Bloc::Personne(t) => Some(t.split_whitespace().collect::<Vec<_>>().join(" ")),
+                _ => None,
+            });
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(en_ligne(titre.as_deref().unwrap_or("Nouvelle conversation"), 14.5, TEXTE, true)).truncate());
+            });
+        });
+        egui::CentralPanel::default().frame(centre).show(ctx, |ui| self.discussion(ui, &mut actions));
+
+        for a in actions {
+            self.appliquer(ctx, a);
+        }
+        self.image_de_controle(ctx);
+        let attente = if self.app.occupe || self.app.en_demarrage() { 80 } else { 300 };
+        ctx.request_repaint_after(Duration::from_millis(attente));
+    }
+}
+
+/// Ouvre la fenêtre et rend la main quand elle est fermée. Avec `image`, la fenêtre s'ouvre sans prendre la main
+/// à la personne (et sous les autres fenêtres), se photographie dans ce fichier puis se ferme.
+pub fn ouvrir(mut app: App, image: Option<PathBuf>) -> i32 {
+    let controle = image.is_some();
+    if !controle {
+        if app.cfg.moteur_auto {
+            app.lancer_moteur();
+        }
+        app.surveiller_serveur();
+    } else if !app.file.is_empty() {
+        // image de contrôle avec une demande : elle part dès que le moteur répond, pour photographier la réponse
+        app.surveiller_serveur();
+    }
+    let mut fenetre = egui::ViewportBuilder::default()
+        .with_title("Atelier")
+        .with_inner_size([1320.0, 820.0])
+        .with_min_inner_size([760.0, 480.0])
+        .with_icon(icone());
+    if controle {
+        fenetre = fenetre.with_active(false);
+        if cfg!(windows) {
+            fenetre = fenetre.with_window_level(egui::WindowLevel::AlwaysOnBottom);
+        }
+    }
+    let options = eframe::NativeOptions { viewport: fenetre, ..Default::default() };
+    let erreur_image = Arc::new(Mutex::new(None));
+    let erreur = erreur_image.clone();
+    let resultat = eframe::run_native("Atelier", options, Box::new(move |cc| Ok(Box::new(Fenetre::nouvelle(cc, app, image, erreur)))));
+    if let Err(e) = resultat {
+        eprintln!("Erreur : la fenêtre n'a pas pu s'ouvrir ({e}). Essayez « atelier --terminal ».");
+        return 1;
+    }
+    if let Some(e) = erreur_image.lock().unwrap().take() {
+        eprintln!("Erreur : {e}");
+        return 1;
+    }
+    0
+}

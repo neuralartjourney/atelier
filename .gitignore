@@ -1,0 +1,5 @@
+/target
+*.avant-*
+*.log
+.atelier/
+shots/

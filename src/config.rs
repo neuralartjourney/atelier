@@ -1,0 +1,305 @@
+//! Réglages : valeurs par défaut, fichier de Strata, fichiers de réglages, puis options de lancement.
+
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+/// Variable qui désigne le réglage de Strata à lire quand ni l'option « --config » ni les réglages ne le disent.
+pub const VARIABLE_STRATA_CONFIG: &str = "ATELIER_STRATA_CONFIG";
+/// Programmes qui occupent la carte graphique : tant que l'un d'eux tourne, le moteur n'est pas lancé.
+/// Aucun par défaut : chacun met les siens dans les réglages (« busy_processes »).
+pub const OCCUPANTS_DEFAUT: [&str; 0] = [];
+
+/// Réglage de Strata lu par défaut (il donne le port, le nom du modèle, l'effort de réflexion et l'endroit où se
+/// trouve le moteur) : celui que désigne la variable ATELIER_STRATA_CONFIG, sinon aucun.
+pub fn strata_config_defaut() -> PathBuf {
+    std::env::var_os(VARIABLE_STRATA_CONFIG).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_default()
+}
+/// Temps laissé au moteur pour charger le modèle avant de déclarer un échec.
+pub const DELAI_MOTEUR_S: u64 = 600;
+pub const PORT_DEFAUT: u64 = 8181;
+pub const CONTEXTE_DEFAUT: u64 = 131_072;
+/// Les quatre niveaux de réflexion que le gabarit de Qwen4 accepte.
+pub const EFFORTS: [&str; 4] = ["off", "low", "high", "xhigh"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Normal,
+    AccepteModifs,
+    Plan,
+    /// Sans question : ce qui n'est pas permis d'avance est refusé au lieu d'être demandé (« dontAsk »).
+    SansQuestion,
+    ToutAutoriser,
+}
+
+impl Mode {
+    pub fn depuis(texte: &str) -> Option<Mode> {
+        match texte.trim().to_lowercase().as_str() {
+            "default" | "normal" | "defaut" | "défaut" => Some(Mode::Normal),
+            "acceptedits" | "accept-edits" | "modifs" | "modifications" => Some(Mode::AccepteModifs),
+            "plan" => Some(Mode::Plan),
+            "dontask" | "dont-ask" | "sansquestion" | "sans-question" => Some(Mode::SansQuestion),
+            "bypasspermissions" | "bypass" | "tout" | "libre" => Some(Mode::ToutAutoriser),
+            _ => None,
+        }
+    }
+    pub fn nom(self) -> &'static str {
+        match self {
+            Mode::Normal => "accord demandé",
+            Mode::AccepteModifs => "modifications acceptées",
+            Mode::Plan => "plan (lecture seule)",
+            Mode::SansQuestion => "sans question (refus si non permis)",
+            Mode::ToutAutoriser => "tout autorisé",
+        }
+    }
+    pub fn suivant(self) -> Mode {
+        match self {
+            Mode::Normal => Mode::AccepteModifs,
+            Mode::AccepteModifs => Mode::Plan,
+            Mode::Plan => Mode::Normal,
+            Mode::ToutAutoriser | Mode::SansQuestion => Mode::Normal,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub base_url: String,
+    pub model: String,
+    pub nom_affiche: String,
+    pub effort: String,
+    pub mode: Mode,
+    pub max_context: u64,
+    pub max_tokens: Option<u64>,
+    pub max_turns: u32,
+    pub cwd: PathBuf,
+    pub extra_dirs: Vec<PathBuf>,
+    pub strata_config: PathBuf,
+    /// Lancer le moteur à l'ouverture s'il ne tourne pas, et l'arrêter à la fermeture.
+    pub moteur_auto: bool,
+    /// La commande qui lance le moteur (programme puis arguments) et son dossier.
+    pub moteur_cmd: Option<Vec<String>>,
+    pub moteur_cwd: Option<PathBuf>,
+    pub occupants: Vec<String>,
+    /// Délais des commandes (millisecondes) et taille de leur sortie renvoyée au modèle (caractères).
+    pub shell_delai_defaut_ms: u64,
+    pub shell_delai_max_ms: u64,
+    pub shell_sortie_max: usize,
+    /// Pourcentage de la mémoire utile à partir duquel la conversation est résumée, s'il est réglé (0 à 100).
+    pub compact_pct: Option<f64>,
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+    pub system_override: Option<String>,
+    pub system_append: Option<String>,
+    pub outils_permis: Option<Vec<String>>,
+    pub outils_interdits: Vec<String>,
+}
+
+pub fn dossier_utilisateur() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Dossier des données de l'appli (sessions, sauvegardes, réglages).
+pub fn dossier_appli() -> PathBuf {
+    // ATELIER_HOME permet de ranger ces données ailleurs (les essais automatiques s'en servent).
+    if let Some(d) = std::env::var_os("ATELIER_HOME").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
+    dossier_utilisateur().join(".atelier")
+}
+
+/// Le dernier dossier de travail choisi dans la fenêtre, s'il existe encore.
+pub fn dernier_dossier() -> Option<PathBuf> {
+    let v = lire_json(&dossier_appli().join("etat.json"))?;
+    let d = PathBuf::from(v.get("dernier_dossier")?.as_str()?);
+    d.is_dir().then_some(d)
+}
+
+/// Retient le dossier de travail pour la prochaine ouverture de la fenêtre.
+pub fn retenir_dossier(dossier: &Path) {
+    let d = dossier_appli();
+    if std::fs::create_dir_all(&d).is_ok() {
+        let _ = std::fs::write(d.join("etat.json"), serde_json::json!({ "dernier_dossier": dossier.to_string_lossy() }).to_string());
+    }
+}
+
+pub fn normaliser_effort(texte: &str) -> Option<String> {
+    // Les mots des autres outils sont ramenés aux quatre niveaux de Qwen4.
+    let t = texte.trim().to_lowercase();
+    let r = match t.as_str() {
+        "off" | "none" | "non" | "aucun" | "minimal" | "disabled" | "false" | "0" => "off",
+        "low" | "bas" | "faible" | "1" => "low",
+        "medium" | "moyen" | "high" | "haut" | "fort" | "on" | "true" | "2" => "high",
+        "xhigh" | "max" | "maximum" | "maxi" | "3" => "xhigh",
+        _ => return None,
+    };
+    Some(r.to_string())
+}
+
+fn lire_json(chemin: &Path) -> Option<Value> {
+    let texte = std::fs::read_to_string(chemin).ok()?;
+    let texte = texte.trim_start_matches('\u{feff}');
+    serde_json::from_str(texte).ok()
+}
+
+impl Config {
+    pub fn defaut(cwd: PathBuf) -> Config {
+        Config {
+            base_url: format!("http://127.0.0.1:{PORT_DEFAUT}"),
+            model: String::new(),
+            nom_affiche: "modèle local".to_string(),
+            effort: "high".to_string(),
+            mode: Mode::Normal,
+            max_context: CONTEXTE_DEFAUT,
+            max_tokens: None,
+            max_turns: 200,
+            cwd,
+            extra_dirs: Vec::new(),
+            strata_config: strata_config_defaut(),
+            moteur_auto: true,
+            moteur_cmd: None,
+            moteur_cwd: None,
+            occupants: OCCUPANTS_DEFAUT.iter().map(|s| s.to_string()).collect(),
+            shell_delai_defaut_ms: crate::tools::DELAI_COMMANDE_DEFAUT_MS,
+            shell_delai_max_ms: crate::tools::DELAI_COMMANDE_MAX_MS,
+            shell_sortie_max: crate::tools::SORTIE_MAX,
+            compact_pct: None,
+            allow: Vec::new(),
+            deny: Vec::new(),
+            system_override: None,
+            system_append: None,
+            outils_permis: None,
+            outils_interdits: Vec::new(),
+        }
+    }
+
+    /// Lit le réglage de Strata : port, nom du modèle, effort de réflexion, taille du contexte.
+    pub fn appliquer_strata(&mut self) {
+        let Some(v) = lire_json(&self.strata_config) else { return };
+        if let Some(port) = v.get("port").and_then(Value::as_u64) {
+            self.base_url = format!("http://127.0.0.1:{port}");
+        }
+        if let Some(nom) = v.get("model_name").and_then(Value::as_str) {
+            self.model = nom.to_string();
+        }
+        if let Some(nom) = v.get("display_name").and_then(Value::as_str) {
+            self.nom_affiche = nom.to_string();
+        } else if !self.model.is_empty() {
+            self.nom_affiche = self.model.clone();
+        }
+        let pense = v.get("thinking").and_then(Value::as_str).unwrap_or("on");
+        if pense.eq_ignore_ascii_case("off") {
+            self.effort = "off".to_string();
+        } else if let Some(e) = v.get("effort").and_then(Value::as_str).and_then(normaliser_effort) {
+            self.effort = e;
+        }
+        // Le moteur se lance comme le fait Strata : son programme hôte, son serveur, ce réglage et ce port.
+        if let Some(dossier) = v.get("cwd").and_then(Value::as_str).map(PathBuf::from) {
+            let hote = dossier.join(".venv").join("Scripts").join("strata-host.exe");
+            let serveur = dossier.join("serve").join("server.py");
+            if hote.is_file() && serveur.is_file() {
+                let port = v.get("port").and_then(Value::as_u64).unwrap_or(PORT_DEFAUT);
+                self.moteur_cmd = Some(vec![
+                    hote.to_string_lossy().to_string(),
+                    serveur.to_string_lossy().to_string(),
+                    "--engine".to_string(),
+                    "strata".to_string(),
+                    "--config".to_string(),
+                    self.strata_config.to_string_lossy().to_string(),
+                    "--port".to_string(),
+                    port.to_string(),
+                ]);
+                self.moteur_cwd = Some(dossier);
+            }
+        }
+        if let Some(args) = v.get("args").and_then(Value::as_array) {
+            let mut it = args.iter();
+            while let Some(a) = it.next() {
+                if a.as_str() == Some("--max-context") {
+                    if let Some(n) = it.next().and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok()) {
+                        self.max_context = n;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Applique un fichier de réglages de l'appli (global, puis celui du projet).
+    pub fn appliquer_reglages(&mut self, chemin: &Path) {
+        let Some(v) = lire_json(chemin) else { return };
+        if let Some(s) = v.get("strata_config").and_then(Value::as_str) {
+            self.strata_config = PathBuf::from(s);
+            self.appliquer_strata();
+        }
+        if let Some(s) = v.get("base_url").and_then(Value::as_str) {
+            self.base_url = s.trim_end_matches('/').to_string();
+        }
+        if let Some(s) = v.get("model").and_then(Value::as_str) {
+            self.model = s.to_string();
+        }
+        if let Some(s) = v.get("effort").and_then(Value::as_str).and_then(normaliser_effort) {
+            self.effort = s;
+        }
+        if let Some(b) = v.get("auto_engine").and_then(Value::as_bool) {
+            self.moteur_auto = b;
+        }
+        if let Some(liste) = v.get("engine_command").and_then(Value::as_array) {
+            let cmd: Vec<String> = liste.iter().filter_map(Value::as_str).map(str::to_string).collect();
+            if !cmd.is_empty() {
+                self.moteur_cmd = Some(cmd);
+            }
+        }
+        if let Some(s) = v.get("engine_cwd").and_then(Value::as_str) {
+            self.moteur_cwd = Some(PathBuf::from(s));
+        }
+        if let Some(liste) = v.get("busy_processes").and_then(Value::as_array) {
+            self.occupants = liste.iter().filter_map(Value::as_str).map(str::to_string).collect();
+        }
+        if let Some(n) = v.get("max_tokens").and_then(Value::as_u64) {
+            self.max_tokens = Some(n);
+        }
+        if let Some(n) = v.get("shell_default_timeout_ms").and_then(Value::as_u64).filter(|&n| n > 0) {
+            self.shell_delai_defaut_ms = n;
+        }
+        if let Some(n) = v.get("shell_max_timeout_ms").and_then(Value::as_u64).filter(|&n| n > 0) {
+            self.shell_delai_max_ms = n;
+        }
+        if let Some(n) = v.get("shell_output_max").and_then(Value::as_u64) {
+            self.shell_sortie_max = (n as usize).clamp(crate::tools::SORTIE_MIN_REGLABLE, crate::tools::SORTIE_MAX_REGLABLE);
+        }
+        if let Some(n) = v.get("autocompact_pct").and_then(Value::as_f64).filter(|n| *n > 0.0 && *n <= 100.0) {
+            self.compact_pct = Some(n);
+        }
+        if let Some(m) = v.get("mode").and_then(Value::as_str).and_then(Mode::depuis) {
+            self.mode = m;
+        }
+        if let Some(p) = v.get("permissions") {
+            for (cle, cible) in [("allow", &mut self.allow), ("deny", &mut self.deny)] {
+                if let Some(liste) = p.get(cle).and_then(Value::as_array) {
+                    for r in liste.iter().filter_map(Value::as_str) {
+                        cible.push(r.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn charger(cwd: PathBuf, strata: Option<PathBuf>) -> Config {
+        let mut c = Config::defaut(cwd);
+        if let Some(s) = strata {
+            c.strata_config = s;
+        }
+        c.appliquer_strata();
+        c.appliquer_reglages(&dossier_appli().join("settings.json"));
+        let projet = c.cwd.join(".atelier").join("settings.json");
+        c.appliquer_reglages(&projet);
+        if let Ok(u) = std::env::var("ATELIER_BASE_URL") {
+            if !u.trim().is_empty() {
+                c.base_url = u.trim().trim_end_matches('/').to_string();
+            }
+        }
+        c
+    }
+}

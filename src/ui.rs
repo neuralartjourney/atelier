@@ -1,0 +1,1406 @@
+//! L'écran de discussion : la conversation, la zone de saisie, les demandes d'accord et la barre d'état.
+//! (Le dessin lui-même est dans dessin.rs.)
+
+use crate::agent::{Agent, Demande, Ev, Facade};
+use crate::api::{self, Sante, Usage};
+use crate::config::{normaliser_effort, Config, Mode, DELAI_MOTEUR_S, EFFORTS};
+use crate::moteur::{self, Depart, Moteur};
+use crate::permissions::{Decision, Permissions};
+use crate::render::tronquer;
+use crate::session;
+use crate::tools::{self, Vue};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
+use ratatui::text::Line;
+use serde_json::Value;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[path = "dessin.rs"]
+mod dessin;
+#[path = "gui.rs"]
+mod gui;
+pub use gui::ouvrir as ouvrir_fenetre;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Les commandes « / », avec leur explication.
+pub const COMMANDES: [(&str, &str); 18] = [
+    ("/aide", "les commandes et les touches"),
+    ("/nouveau", "repartir d'une conversation vide"),
+    ("/reprendre", "rouvrir une conversation passée"),
+    ("/compacter", "résumer la conversation pour libérer de la mémoire"),
+    ("/effort", "régler la réflexion : off, low, high ou xhigh"),
+    ("/mode", "changer ce que l'assistant peut faire sans demander"),
+    ("/contexte", "voir la mémoire utilisée"),
+    ("/annuler", "défaire la dernière modification de fichier"),
+    ("/memoire", "voir les fichiers de consignes lus au démarrage"),
+    ("/init", "faire écrire un fichier de consignes pour ce projet"),
+    ("/copier", "copier la dernière réponse"),
+    ("/etat", "voir si le modèle est prêt"),
+    ("/demarrer", "lancer le moteur du modèle"),
+    ("/arreter", "arrêter le moteur pour libérer la carte graphique"),
+    ("/dossier", "changer de dossier de travail"),
+    ("/permissions", "voir les règles d'accord en cours"),
+    ("/reflexion", "montrer ou cacher la réflexion du modèle"),
+    ("/quitter", "fermer l'appli"),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum EtatOutil {
+    EnCours,
+    Ok,
+    Echec,
+}
+
+enum Bloc {
+    Personne(String),
+    Texte(String),
+    Reflexion { texte: String, debut: Instant, secondes: Option<u64> },
+    Outil { id: String, resume: String, etat: EtatOutil, apercu: String, vue: Vue },
+    Info(String),
+    Erreur(String),
+}
+
+struct Entree {
+    bloc: Bloc,
+    cache: Option<(usize, bool, Vec<Line<'static>>)>,
+}
+
+pub enum Msg {
+    Ev(Ev),
+    Demande(Demande, Sender<Decision>),
+    Sante(Option<Sante>),
+    Depart(Depart),
+    LigneMoteur(String),
+}
+
+/// Où en est le moteur du modèle, vu de l'écran.
+enum EtatMoteur {
+    Rien,
+    Preparation,
+    /// L'appli l'a lancé et le modèle se charge.
+    Demarrage { depuis: Instant, ligne: String },
+    /// Un moteur lancé ailleurs est en train de se charger.
+    Attente { depuis: Instant },
+    Bloque(String),
+    Impossible(String),
+}
+
+pub enum Cmd {
+    Tour(String),
+    Shell(String),
+    Compacter,
+    Effacer,
+    Reprendre(PathBuf),
+    Effort(String),
+    Sante(Sante),
+    Dossier(PathBuf),
+    Annuler,
+    Quitter,
+}
+
+struct FacadeCanal {
+    tx: Sender<Msg>,
+}
+
+impl Facade for FacadeCanal {
+    fn emettre(&mut self, ev: Ev) {
+        let _ = self.tx.send(Msg::Ev(ev));
+    }
+    fn demander(&mut self, d: Demande) -> Decision {
+        let (rtx, rrx) = mpsc::channel();
+        if self.tx.send(Msg::Demande(d, rtx)).is_err() {
+            return Decision::Non;
+        }
+        rrx.recv().unwrap_or(Decision::Non)
+    }
+}
+
+/// Le fil qui possède l'assistant et exécute les ordres de l'écran.
+fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>) {
+    let mut f = FacadeCanal { tx };
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            Cmd::Tour(texte) => {
+                let _ = agent.tour(&texte, &mut f);
+            }
+            Cmd::Shell(commande) => {
+                agent.annule.store(false, Ordering::Relaxed);
+                let id = format!("direct-{}", agent.messages.len());
+                f.emettre(Ev::OutilDebut { id: id.clone(), resume: format!("Commande({})", tronquer(&commande, 90)) });
+                let s = tools::lancer_commande(&agent.cfg, &commande, None, &agent.annule);
+                f.emettre(Ev::OutilFin { id, ok: !s.erreur, apercu: s.apercu.clone(), vue: Vue::Rien });
+                f.emettre(Ev::Info(tools::tronquer_milieu(&s.texte, 4000)));
+                agent.messages.push(serde_json::json!({"role": "user", "content":
+                    format!("[La personne a lancé elle-même cette commande : {commande}]\n[Sortie]\n{}", s.texte)}));
+                agent.session.sauver(&agent.messages);
+                f.emettre(Ev::FinTour);
+            }
+            Cmd::Compacter => agent.compacter_a_la_demande(&mut f),
+            Cmd::Effacer => {
+                agent.effacer();
+                f.emettre(Ev::Efface);
+            }
+            Cmd::Reprendre(fichier) => {
+                if agent.reprendre(&fichier) {
+                    f.emettre(Ev::Charge(agent.messages.clone()));
+                    f.emettre(Ev::Info("Conversation reprise. Vous pouvez continuer.".to_string()));
+                } else {
+                    f.emettre(Ev::Erreur("Cette conversation n'a pas pu être relue.".to_string()));
+                }
+            }
+            Cmd::Effort(e) => agent.cfg.effort = e,
+            Cmd::Sante(s) => {
+                if !s.modele.is_empty() {
+                    agent.cfg.model = s.modele;
+                }
+                if s.max_context > 0 {
+                    agent.cfg.max_context = s.max_context;
+                }
+            }
+            Cmd::Dossier(d) => {
+                agent.cfg.cwd = d;
+                agent.effacer();
+                f.emettre(Ev::Efface);
+            }
+            Cmd::Annuler => match tools::annuler_derniere(&mut agent.etat) {
+                Ok(chemin) => f.emettre(Ev::Info(format!("Modification défaite : {} est revenu à son état d'avant.", chemin.display()))),
+                Err(e) => f.emettre(Ev::Erreur(e)),
+            },
+            Cmd::Quitter => break,
+        }
+    }
+}
+
+struct Accord {
+    demande: Demande,
+    reponse: Sender<Decision>,
+    choix: usize,
+}
+
+#[derive(Default)]
+struct Saisie {
+    car: Vec<char>,
+    curseur: usize,
+}
+
+impl Saisie {
+    fn texte(&self) -> String {
+        self.car.iter().collect()
+    }
+    fn mettre(&mut self, t: &str) {
+        self.car = t.chars().collect();
+        self.curseur = self.car.len();
+    }
+    fn inserer(&mut self, c: char) {
+        self.car.insert(self.curseur, c);
+        self.curseur += 1;
+    }
+    fn vider(&mut self) {
+        self.car.clear();
+        self.curseur = 0;
+    }
+    fn debut_ligne(&self) -> usize {
+        self.car[..self.curseur].iter().rposition(|&c| c == '\n').map(|i| i + 1).unwrap_or(0)
+    }
+    fn fin_ligne(&self) -> usize {
+        self.car[self.curseur..].iter().position(|&c| c == '\n').map(|i| self.curseur + i).unwrap_or(self.car.len())
+    }
+    fn plusieurs_lignes(&self) -> bool {
+        self.car.contains(&'\n')
+    }
+    fn monter(&mut self) {
+        let d = self.debut_ligne();
+        if d == 0 {
+            return;
+        }
+        let col = self.curseur - d;
+        let fin_prec = d - 1;
+        let debut_prec = self.car[..fin_prec].iter().rposition(|&c| c == '\n').map(|i| i + 1).unwrap_or(0);
+        self.curseur = (debut_prec + col).min(fin_prec);
+    }
+    fn descendre(&mut self) {
+        let f = self.fin_ligne();
+        if f == self.car.len() {
+            return;
+        }
+        let col = self.curseur - self.debut_ligne();
+        let debut_suiv = f + 1;
+        let fin_suiv = self.car[debut_suiv..].iter().position(|&c| c == '\n').map(|i| debut_suiv + i).unwrap_or(self.car.len());
+        self.curseur = (debut_suiv + col).min(fin_suiv);
+    }
+    fn mot_gauche(&mut self) {
+        while self.curseur > 0 && self.car[self.curseur - 1].is_whitespace() {
+            self.curseur -= 1;
+        }
+        while self.curseur > 0 && !self.car[self.curseur - 1].is_whitespace() {
+            self.curseur -= 1;
+        }
+    }
+    fn mot_droite(&mut self) {
+        while self.curseur < self.car.len() && self.car[self.curseur].is_whitespace() {
+            self.curseur += 1;
+        }
+        while self.curseur < self.car.len() && !self.car[self.curseur].is_whitespace() {
+            self.curseur += 1;
+        }
+    }
+}
+
+pub struct App {
+    cfg: Config,
+    blocs: Vec<Entree>,
+    saisie: Saisie,
+    historique: Vec<String>,
+    pos_historique: Option<usize>,
+    file: VecDeque<String>,
+    defilement: usize,
+    occupe: bool,
+    debut_tour: Instant,
+    activite: String,
+    usage: Option<Usage>,
+    vitesse: Option<f64>,
+    sante: Option<Sante>,
+    sante_connue: bool,
+    moteur: Option<Moteur>,
+    etat_moteur: EtatMoteur,
+    accord: Option<Accord>,
+    choix_menu: usize,
+    reprise: Option<Vec<session::Resume>>,
+    montrer_reflexion: bool,
+    dernier_ctrl_c: Option<Instant>,
+    note: Option<(String, Instant)>,
+    image: u64,
+    quitter: bool,
+    perms: Arc<Mutex<Permissions>>,
+    annule: Arc<AtomicBool>,
+    tx_cmd: Sender<Cmd>,
+    rx_msg: Receiver<Msg>,
+    tx_msg: Sender<Msg>,
+}
+
+impl App {
+    pub fn nouvelle(cfg: Config) -> App {
+        let agent = Agent::nouveau(cfg.clone());
+        let perms = agent.perms.clone();
+        let annule = agent.annule.clone();
+        let (tx_cmd, rx_cmd) = mpsc::channel();
+        let (tx_msg, rx_msg) = mpsc::channel();
+        let tx = tx_msg.clone();
+        std::thread::spawn(move || fil_agent(agent, rx_cmd, tx));
+        App {
+            cfg,
+            blocs: Vec::new(),
+            saisie: Saisie::default(),
+            historique: Vec::new(),
+            pos_historique: None,
+            file: VecDeque::new(),
+            defilement: 0,
+            occupe: false,
+            debut_tour: Instant::now(),
+            activite: String::new(),
+            usage: None,
+            vitesse: None,
+            sante: None,
+            sante_connue: false,
+            moteur: None,
+            etat_moteur: EtatMoteur::Rien,
+            accord: None,
+            choix_menu: 0,
+            reprise: None,
+            montrer_reflexion: false,
+            dernier_ctrl_c: None,
+            note: None,
+            image: 0,
+            quitter: false,
+            perms,
+            annule,
+            tx_cmd,
+            rx_msg,
+            tx_msg,
+        }
+    }
+
+    fn mode(&self) -> Mode {
+        self.perms.lock().unwrap().mode
+    }
+
+    fn ajouter(&mut self, bloc: Bloc) {
+        self.blocs.push(Entree { bloc, cache: None });
+    }
+
+    fn info(&mut self, texte: impl Into<String>) {
+        self.ajouter(Bloc::Info(texte.into()));
+    }
+
+    pub fn appliquer_sante(&mut self, s: Option<Sante>) {
+        self.sante_connue = true;
+        if let Some(s) = &s {
+            if s.max_context > 0 {
+                self.cfg.max_context = s.max_context;
+            }
+            if !s.modele.is_empty() {
+                self.cfg.model = s.modele.clone();
+            }
+            let change = self.sante.as_ref().is_none_or(|a| a.modele != s.modele || a.max_context != s.max_context);
+            if change {
+                let _ = self.tx_cmd.send(Cmd::Sante(s.clone()));
+            }
+        }
+        self.sante = s;
+        if self.pret() {
+            // Le modèle est prêt : ce qui attendait part.
+            if self.en_demarrage() {
+                self.etat_moteur = EtatMoteur::Rien;
+            }
+            if !self.occupe {
+                if let Some(suivant) = self.file.pop_front() {
+                    self.envoyer(suivant);
+                }
+            }
+        } else if self.sante.is_none() && !self.en_demarrage() && !self.occupe {
+            self.rendre_la_file();
+        }
+    }
+
+    fn pret(&self) -> bool {
+        self.sante.as_ref().is_some_and(|s| s.charge)
+    }
+
+    fn en_demarrage(&self) -> bool {
+        matches!(self.etat_moteur, EtatMoteur::Preparation | EtatMoteur::Demarrage { .. } | EtatMoteur::Attente { .. })
+    }
+
+    /// Ce qui attendait le modèle revient dans la zone de saisie quand il ne viendra pas.
+    fn rendre_la_file(&mut self) {
+        if self.file.is_empty() {
+            return;
+        }
+        let texte = self.file.drain(..).collect::<Vec<_>>().join("\n");
+        if self.saisie.car.is_empty() {
+            self.saisie.mettre(&texte);
+        }
+    }
+
+    /// Regarde si un moteur tourne ; sinon le lance. Le travail se fait dans un fil : l'écran reste vif.
+    pub fn lancer_moteur(&mut self) {
+        if self.en_demarrage() || self.pret() {
+            return;
+        }
+        self.etat_moteur = EtatMoteur::Preparation;
+        let cfg = self.cfg.clone();
+        let tx = self.tx_msg.clone();
+        let tx_lignes = self.tx_msg.clone();
+        std::thread::spawn(move || {
+            let sur: moteur::SurLigne = std::sync::Arc::new(move |l| {
+                let _ = tx_lignes.send(Msg::LigneMoteur(l));
+            });
+            let _ = tx.send(Msg::Depart(moteur::preparer(&cfg, sur)));
+        });
+    }
+
+    /// Arrête le moteur si c'est l'appli qui l'a lancé. Renvoie vrai s'il y en avait un.
+    pub fn arreter_moteur(&mut self) -> bool {
+        match self.moteur.take() {
+            Some(mut m) => {
+                m.arreter();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn moteur_lance_ici(&self) -> bool {
+        self.moteur.is_some()
+    }
+
+    /// Vérifie de temps en temps que le moteur lancé par l'appli vit toujours.
+    fn surveiller_moteur(&mut self) {
+        let Some(m) = &mut self.moteur else {
+            if let EtatMoteur::Attente { depuis } = &self.etat_moteur {
+                if depuis.elapsed() > Duration::from_secs(DELAI_MOTEUR_S) {
+                    self.etat_moteur = EtatMoteur::Impossible("Le moteur lancé ailleurs n'est pas prêt après dix minutes.".to_string());
+                    self.rendre_la_file();
+                }
+            }
+            return;
+        };
+        if let Some(code) = m.termine() {
+            let fin = m.fin_du_journal(6);
+            self.moteur = None;
+            self.etat_moteur = EtatMoteur::Impossible(format!("Le moteur s'est arrêté (code {code}). /demarrer pour le relancer."));
+            self.ajouter(Bloc::Erreur(format!("Le moteur du modèle s'est arrêté (code {code}).\n{fin}")));
+            self.rendre_la_file();
+        } else if matches!(&self.etat_moteur, EtatMoteur::Demarrage { depuis, .. } if depuis.elapsed() > Duration::from_secs(DELAI_MOTEUR_S)) {
+            self.etat_moteur = EtatMoteur::Impossible("Le moteur n'est pas prêt après dix minutes. /arreter puis /demarrer pour réessayer.".to_string());
+            self.rendre_la_file();
+        }
+    }
+
+    /// Lance la surveillance du serveur : une question légère toutes les quelques secondes.
+    pub fn surveiller_serveur(&self) {
+        let tx = self.tx_msg.clone();
+        let url = self.cfg.base_url.clone();
+        std::thread::spawn(move || loop {
+            let s = api::sante(&url, Duration::from_millis(1500));
+            if tx.send(Msg::Sante(s)).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        });
+    }
+
+    fn finir_reflexion(&mut self) {
+        if let Some(Entree { bloc: Bloc::Reflexion { debut, secondes, .. }, cache }) = self.blocs.last_mut() {
+            if secondes.is_none() {
+                *secondes = Some(debut.elapsed().as_secs());
+                *cache = None;
+            }
+        }
+    }
+
+    fn recevoir(&mut self, msg: Msg) {
+        match msg {
+            Msg::Sante(s) => self.appliquer_sante(s),
+            Msg::LigneMoteur(l) => {
+                if let EtatMoteur::Demarrage { ligne, .. } = &mut self.etat_moteur {
+                    *ligne = l;
+                }
+            }
+            Msg::Depart(depart) => match depart {
+                Depart::DejaPret => self.etat_moteur = EtatMoteur::Rien,
+                Depart::DejaEnCours => self.etat_moteur = EtatMoteur::Attente { depuis: Instant::now() },
+                Depart::Lance(m) => {
+                    self.etat_moteur = EtatMoteur::Demarrage { depuis: m.debut, ligne: String::new() };
+                    self.moteur = Some(m);
+                }
+                Depart::Bloque(t) => {
+                    self.etat_moteur = EtatMoteur::Bloque(t);
+                    self.rendre_la_file();
+                }
+                Depart::Impossible(t) => {
+                    self.etat_moteur = EtatMoteur::Impossible(t);
+                    self.rendre_la_file();
+                }
+            },
+            Msg::Demande(demande, reponse) => {
+                self.finir_reflexion();
+                self.accord = Some(Accord { demande, reponse, choix: 0 });
+            }
+            Msg::Ev(ev) => self.evenement(ev),
+        }
+    }
+
+    fn evenement(&mut self, ev: Ev) {
+        match ev {
+            Ev::Attente => self.activite = "En attente du modèle".to_string(),
+            Ev::Lecture { fait, total } => {
+                self.activite = format!("Lecture de la conversation {} %", (fait * 100 / total.max(1)).min(100));
+            }
+            Ev::Reflexion(t) => {
+                self.activite = "Réflexion".to_string();
+                match self.blocs.last_mut() {
+                    Some(Entree { bloc: Bloc::Reflexion { texte, secondes: None, .. }, cache }) => {
+                        texte.push_str(&t);
+                        *cache = None;
+                    }
+                    _ => self.ajouter(Bloc::Reflexion { texte: t, debut: Instant::now(), secondes: None }),
+                }
+            }
+            Ev::Texte(t) => {
+                self.activite = "Rédaction".to_string();
+                self.finir_reflexion();
+                match self.blocs.last_mut() {
+                    Some(Entree { bloc: Bloc::Texte(texte), cache }) => {
+                        texte.push_str(&t);
+                        *cache = None;
+                    }
+                    _ => self.ajouter(Bloc::Texte(t)),
+                }
+            }
+            Ev::OutilPrepare(nom) => {
+                self.finir_reflexion();
+                self.activite = format!("Prépare une action ({nom})");
+            }
+            Ev::OutilDebut { id, resume } => {
+                self.finir_reflexion();
+                self.activite = resume.clone();
+                self.ajouter(Bloc::Outil { id, resume, etat: EtatOutil::EnCours, apercu: String::new(), vue: Vue::Rien });
+            }
+            Ev::OutilFin { id, ok, apercu, vue } => {
+                for e in self.blocs.iter_mut().rev() {
+                    if let Bloc::Outil { id: i, etat, apercu: a, vue: v, .. } = &mut e.bloc {
+                        if *i == id {
+                            *etat = if ok { EtatOutil::Ok } else { EtatOutil::Echec };
+                            *a = apercu;
+                            *v = vue;
+                            e.cache = None;
+                            break;
+                        }
+                    }
+                }
+            }
+            Ev::Activite(t) => self.activite = format!("Assistant secondaire : {t}"),
+            Ev::Usage { usage, vitesse } => {
+                self.usage = Some(usage);
+                if vitesse.is_some() {
+                    self.vitesse = vitesse;
+                }
+            }
+            Ev::Info(t) => self.info(t),
+            Ev::Erreur(t) => self.ajouter(Bloc::Erreur(t)),
+            Ev::RendreSaisie(t) => {
+                // Le message n'est pas parti : on le retire de l'écran et on le rend à la personne.
+                if let Some(i) = self.blocs.iter().rposition(|e| matches!(&e.bloc, Bloc::Personne(p) if *p == t)) {
+                    self.blocs.truncate(i);
+                }
+                if self.saisie.car.is_empty() {
+                    self.saisie.mettre(&t);
+                }
+                self.file.clear();
+            }
+            Ev::Efface => {
+                self.blocs.clear();
+                self.usage = None;
+                self.defilement = 0;
+            }
+            Ev::Charge(messages) => {
+                self.blocs.clear();
+                self.usage = None;
+                self.defilement = 0;
+                self.reconstruire(&messages);
+            }
+            Ev::FinTour => {
+                self.finir_reflexion();
+                self.occupe = false;
+                self.activite.clear();
+                if let Some(suivant) = self.file.pop_front() {
+                    self.envoyer(suivant);
+                }
+            }
+        }
+    }
+
+    /// Refait l'affichage d'une conversation relue sur le disque.
+    fn reconstruire(&mut self, messages: &[Value]) {
+        for m in messages {
+            match m.get("role").and_then(Value::as_str) {
+                Some("user") => {
+                    let t = session::texte_de(&m["content"]);
+                    if t.starts_with("[Résumé automatique") {
+                        self.info("Début de conversation résumé (les échanges d'origine sont archivés).");
+                    } else if !t.starts_with("[Rappel automatique]") {
+                        self.ajouter(Bloc::Personne(t));
+                    }
+                }
+                Some("assistant") => {
+                    let t = session::texte_de(&m["content"]);
+                    if !t.trim().is_empty() {
+                        self.ajouter(Bloc::Texte(t));
+                    }
+                    for a in m.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
+                        let nom = a.pointer("/function/name").and_then(Value::as_str).unwrap_or("");
+                        let args: Value = a
+                            .pointer("/function/arguments")
+                            .and_then(Value::as_str)
+                            .and_then(|s| serde_json::from_str(s).ok())
+                            .unwrap_or(Value::Null);
+                        self.ajouter(Bloc::Outil {
+                            id: a.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+                            resume: tools::resume(&self.cfg, nom, &args),
+                            etat: EtatOutil::Ok,
+                            apercu: String::new(),
+                            vue: Vue::Rien,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn envoyer(&mut self, texte: String) {
+        self.ajouter(Bloc::Personne(texte.clone()));
+        self.occupe = true;
+        self.debut_tour = Instant::now();
+        self.activite = "En attente du modèle".to_string();
+        self.defilement = 0;
+        self.annule.store(false, Ordering::Relaxed);
+        let _ = self.tx_cmd.send(Cmd::Tour(texte));
+    }
+
+    fn occuper(&mut self, activite: &str) {
+        self.occupe = true;
+        self.debut_tour = Instant::now();
+        self.activite = activite.to_string();
+    }
+
+    fn valider(&mut self) {
+        let texte = self.saisie.texte().trim().to_string();
+        if texte.is_empty() {
+            return;
+        }
+        self.saisie.vider();
+        self.pos_historique = None;
+        if self.historique.last() != Some(&texte) {
+            self.historique.push(texte.clone());
+        }
+        if let Some(liste) = self.reprise.take() {
+            if let Ok(n) = texte.parse::<usize>() {
+                match liste.get(n.wrapping_sub(1)) {
+                    Some(r) => {
+                        let _ = self.tx_cmd.send(Cmd::Reprendre(r.fichier.clone()));
+                    }
+                    None => self.info("Ce numéro n'est pas dans la liste."),
+                }
+                return;
+            }
+        }
+        if texte.starts_with('/') {
+            self.commande(&texte);
+            return;
+        }
+        if self.occupe {
+            self.file.push_back(texte);
+            return;
+        }
+        if self.en_demarrage() && !self.pret() && !texte.starts_with('!') && !texte.starts_with('#') {
+            // Le modèle se charge encore : la demande partira toute seule dès qu'il sera prêt.
+            self.file.push_back(texte);
+            self.note = Some(("Votre demande partira dès que le modèle sera prêt".to_string(), Instant::now()));
+            return;
+        }
+        if let Some(c) = texte.strip_prefix('!') {
+            let c = c.trim().to_string();
+            if !c.is_empty() {
+                self.ajouter(Bloc::Personne(format!("!{c}")));
+                self.occuper("Commande en cours");
+                self.annule.store(false, Ordering::Relaxed);
+                let _ = self.tx_cmd.send(Cmd::Shell(c));
+            }
+            return;
+        }
+        if let Some(note) = texte.strip_prefix('#') {
+            self.noter_memoire(note.trim());
+            return;
+        }
+        self.envoyer(texte);
+    }
+
+    /// « # … » ajoute une ligne au fichier de consignes du projet.
+    fn noter_memoire(&mut self, note: &str) {
+        if note.is_empty() {
+            return;
+        }
+        let fichier = self.cfg.cwd.join("ATELIER.md");
+        let ancien = std::fs::read_to_string(&fichier).unwrap_or_default();
+        let nouveau = if ancien.trim().is_empty() {
+            format!("# Consignes du projet\n\n- {note}\n")
+        } else {
+            format!("{}\n- {note}\n", ancien.trim_end())
+        };
+        match std::fs::write(&fichier, nouveau) {
+            Ok(()) => self.info(format!("Noté dans {} (lu au début de chaque nouvelle conversation).", fichier.display())),
+            Err(e) => self.ajouter(Bloc::Erreur(format!("Impossible d'écrire {} : {e}", fichier.display()))),
+        }
+    }
+
+    fn libre(&mut self) -> bool {
+        if self.occupe {
+            self.info("Attendez la fin du travail en cours (ou Échap pour l'interrompre).");
+        }
+        !self.occupe
+    }
+
+    fn commande(&mut self, texte: &str) {
+        let (nom, reste) = texte.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((texte, ""));
+        let nom = nom.to_lowercase();
+        match nom.as_str() {
+            "/aide" | "/help" | "/?" => self.aide(),
+            "/nouveau" | "/effacer" | "/clear" | "/new" => {
+                if self.libre() {
+                    let _ = self.tx_cmd.send(Cmd::Effacer);
+                }
+            }
+            "/compacter" | "/compact" => {
+                if self.libre() {
+                    self.occuper("Résumé de la conversation");
+                    self.annule.store(false, Ordering::Relaxed);
+                    let _ = self.tx_cmd.send(Cmd::Compacter);
+                }
+            }
+            "/effort" | "/reflechir" => match normaliser_effort(reste) {
+                Some(e) => {
+                    self.cfg.effort = e.clone();
+                    let _ = self.tx_cmd.send(Cmd::Effort(e.clone()));
+                    self.info(format!("Réflexion réglée sur « {e} »."));
+                }
+                None => self.info(format!(
+                    "Réflexion actuelle : « {} ». Choix possibles : {} (exemple : /effort xhigh).",
+                    self.cfg.effort,
+                    EFFORTS.join(", ")
+                )),
+            },
+            "/mode" => {
+                let nouveau = if reste.is_empty() { Some(self.mode().suivant()) } else { Mode::depuis(reste) };
+                match nouveau {
+                    Some(m) => {
+                        self.perms.lock().unwrap().mode = m;
+                        self.info(format!("Mode : {}.", m.nom()));
+                    }
+                    None if reste.trim().eq_ignore_ascii_case("auto") => self.info(
+                        "Le mode « auto » n'existe pas dans Atelier. Modes possibles : normal, modifs, plan, sansquestion, tout.",
+                    ),
+                    None => self.info("Modes possibles : normal, modifs, plan, sansquestion, tout."),
+                }
+            }
+            "/contexte" | "/context" | "/cout" | "/cost" => {
+                let max = self.cfg.max_context;
+                let seuil = crate::agent::seuil_compactage(&self.cfg);
+                match self.usage {
+                    Some(u) => {
+                        let total = u.prompt + u.reponse;
+                        let v = self.vitesse.map(|v| format!(" Vitesse : {v:.0} jetons par seconde.")).unwrap_or_default();
+                        self.info(format!(
+                            "Mémoire utilisée : {total} jetons sur {max} ({} %). Dernier envoi : {} jetons lus, dont {} déjà en mémoire ; {} écrits, dont {} de réflexion.{v}\nRésumé automatique à {seuil} jetons ({} %).",
+                            total * 100 / max.max(1),
+                            u.prompt,
+                            u.en_cache,
+                            u.reponse,
+                            u.reflexion,
+                            seuil * 100 / max.max(1)
+                        ));
+                    }
+                    None => self.info(format!(
+                        "Rien d'envoyé pour l'instant. Mémoire du modèle : {max} jetons ; résumé automatique à {seuil} jetons."
+                    )),
+                }
+            }
+            "/annuler" | "/undo" => {
+                if self.libre() {
+                    let _ = self.tx_cmd.send(Cmd::Annuler);
+                }
+            }
+            "/memoire" | "/memory" => {
+                let liste = crate::agent::fichiers_memoire(&self.cfg);
+                if liste.is_empty() {
+                    self.info("Aucun fichier de consignes. Écrivez « # votre consigne » pour en créer un dans ce dossier, ou /init.");
+                } else {
+                    let t: Vec<String> = liste.iter().map(|p| format!("- {}", p.display())).collect();
+                    self.info(format!("Consignes lues au début de chaque conversation :\n{}", t.join("\n")));
+                }
+            }
+            "/init" => {
+                if self.libre() {
+                    self.envoyer("Explorez ce projet (fichiers principaux, façon de le construire et de le tester, conventions), puis écrivez un fichier ATELIER.md à la racine : court, factuel, avec les commandes utiles et les règles à suivre pour y travailler. S'il existe déjà, améliorez-le sans rien perdre.".to_string());
+                }
+            }
+            "/copier" | "/copy" => self.copier(),
+            "/etat" | "/status" => {
+                let s = api::sante(&self.cfg.base_url, Duration::from_millis(1500));
+                self.appliquer_sante(s);
+                let t = match &self.sante {
+                    Some(s) if s.charge => format!(
+                        "Le modèle est prêt : {} ({} jetons de mémoire, images {}).",
+                        s.modele,
+                        s.max_context,
+                        if s.images { "oui" } else { "non" }
+                    ),
+                    Some(_) => "Le serveur répond mais le modèle n'est pas encore chargé.".to_string(),
+                    None => format!("Le moteur ne répond pas à {}. Tapez /demarrer pour le lancer.", self.cfg.base_url),
+                };
+                let lancement = match &self.cfg.moteur_cmd {
+                    Some(c) if self.moteur.is_some() => format!("\nCe moteur a été lancé par Atelier et sera arrêté à sa fermeture ({}).", c[0]),
+                    Some(c) => format!("\nPour le lancer, Atelier utilise : {}", c.join(" ")),
+                    None => "\nAtelier ne sait pas lancer le moteur ici (réglage de Strata introuvable).".to_string(),
+                };
+                self.info(format!("{t}{lancement}"));
+            }
+            "/demarrer" | "/start" => {
+                if self.pret() {
+                    self.info("Le modèle est déjà prêt.");
+                } else if self.en_demarrage() {
+                    self.info("Le moteur est déjà en train de démarrer.");
+                } else {
+                    self.info("Lancement du moteur. Le chargement du modèle prend une à trois minutes et l'ordinateur peut ralentir pendant ce temps.");
+                    self.lancer_moteur();
+                }
+            }
+            "/arreter" | "/stop" => {
+                if self.occupe {
+                    self.info("Attendez la fin du travail en cours (ou Échap pour l'interrompre).");
+                } else if let Some(mut m) = self.moteur.take() {
+                    // L'arrêt peut prendre quelques secondes : il se fait à part pour ne pas figer l'écran.
+                    std::thread::spawn(move || m.arreter());
+                    self.etat_moteur = EtatMoteur::Rien;
+                    self.sante = None;
+                    self.rendre_la_file();
+                    self.info("Arrêt du moteur : la carte graphique se libère. /demarrer pour le relancer.");
+                } else if self.sante.is_some() {
+                    self.info("Ce moteur n'a pas été lancé par Atelier (il vient de Strata) : Atelier ne l'arrête pas. Fermez la fenêtre de Strata pour l'arrêter.");
+                } else {
+                    self.info("Aucun moteur ne tourne.");
+                }
+            }
+            "/dossier" | "/cd" => {
+                if reste.is_empty() {
+                    self.info(format!("Dossier de travail : {}", self.cfg.cwd.display()));
+                } else if self.libre() {
+                    let d = tools::resoudre(&self.cfg, reste);
+                    if d.is_dir() {
+                        self.cfg.cwd = d.clone();
+                        let _ = self.tx_cmd.send(Cmd::Dossier(d.clone()));
+                        self.note = Some((format!("Dossier de travail : {}", d.display()), Instant::now()));
+                    } else {
+                        self.info(format!("Dossier introuvable : {}", d.display()));
+                    }
+                }
+            }
+            "/permissions" => {
+                let t = {
+                    let p = self.perms.lock().unwrap();
+                    let liste = |l: &Vec<crate::permissions::Regle>| {
+                        if l.is_empty() {
+                            "aucune".to_string()
+                        } else {
+                            l.iter().map(|r| r.texte()).collect::<Vec<_>>().join(", ")
+                        }
+                    };
+                    format!(
+                        "Mode : {}.\nToujours permis (réglages) : {}\nPermis pour cette session : {}\nInterdit : {}",
+                        p.mode.nom(),
+                        liste(&p.allow),
+                        liste(&p.session),
+                        liste(&p.deny)
+                    )
+                };
+                self.info(t);
+            }
+            "/reflexion" | "/thinking" => self.basculer_reflexion(),
+            "/reprendre" | "/resume" => {
+                if self.libre() {
+                    let liste: Vec<session::Resume> = session::lister(&self.cfg.cwd).into_iter().take(12).collect();
+                    if liste.is_empty() {
+                        self.info("Aucune conversation enregistrée pour ce dossier.");
+                    } else {
+                        let lignes: Vec<String> = liste
+                            .iter()
+                            .enumerate()
+                            .map(|(i, r)| format!("{:>2}. {} — {} ({} messages)", i + 1, session::age(r.quand), r.titre, r.messages))
+                            .collect();
+                        self.info(format!("Conversations de ce dossier. Tapez un numéro puis Entrée :\n{}", lignes.join("\n")));
+                        self.reprise = Some(liste);
+                    }
+                }
+            }
+            "/quitter" | "/exit" | "/quit" | "/q" => self.quitter = true,
+            _ => self.info(format!("Commande inconnue : {nom}. Tapez /aide pour la liste.")),
+        }
+    }
+
+    fn basculer_reflexion(&mut self) {
+        self.montrer_reflexion = !self.montrer_reflexion;
+        for e in &mut self.blocs {
+            e.cache = None;
+        }
+    }
+
+    fn aide(&mut self) {
+        let mut t = String::from("Commandes\n");
+        for (c, d) in COMMANDES {
+            t.push_str(&format!("  {c:<13} {d}\n"));
+        }
+        t.push_str(
+            "\nTouches\n  Entrée        envoyer\n  Alt+Entrée    aller à la ligne (ou Ctrl+J)\n  Échap         interrompre le travail en cours\n  Maj+Tab       changer de mode d'accord\n  Ctrl+O        montrer ou cacher la réflexion\n  Page préc./suiv., molette   remonter dans la conversation\n  Ctrl+C deux fois            quitter\n\nRaccourcis de saisie\n  !commande     lancer vous-même une commande\n  # consigne    la noter pour les prochaines conversations\n  un chemin d'image dans le message la montre au modèle\n  Maj + glisser pour sélectionner du texte à la souris",
+        );
+        self.info(t);
+    }
+
+    fn copier(&mut self) {
+        let dernier = self.blocs.iter().rev().find_map(|e| match &e.bloc {
+            Bloc::Texte(t) => Some(t.clone()),
+            _ => None,
+        });
+        let Some(texte) = dernier else {
+            self.info("Aucune réponse à copier.");
+            return;
+        };
+        let fichier = std::env::temp_dir().join("atelier-copie.txt");
+        let ok = std::fs::write(&fichier, &texte).is_ok()
+            && std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &format!("Get-Content -Raw -Encoding UTF8 -LiteralPath '{}' | Set-Clipboard", fichier.display())])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+        let _ = std::fs::remove_file(&fichier);
+        self.info(if ok { "Dernière réponse copiée." } else { "La copie n'a pas marché." });
+    }
+
+    fn repondre_accord(&mut self, d: Decision) {
+        if let Some(a) = self.accord.take() {
+            let _ = a.reponse.send(d);
+        }
+    }
+
+    fn interrompre(&mut self) {
+        self.annule.store(true, Ordering::Relaxed);
+        self.file.clear();
+        self.repondre_accord(Decision::Non);
+        self.activite = "Interruption".to_string();
+    }
+
+    fn menu(&self) -> Vec<(&'static str, &'static str)> {
+        let t = self.saisie.texte();
+        if !t.starts_with('/') || t.contains(char::is_whitespace) {
+            return Vec::new();
+        }
+        let t = t.to_lowercase();
+        COMMANDES.iter().filter(|(c, _)| c.starts_with(&t)).copied().collect()
+    }
+
+    fn touche_accord(&mut self, k: KeyEvent) {
+        let Some(a) = &mut self.accord else { return };
+        let nb = if a.demande.toujours.is_some() { 3 } else { 2 };
+        let decision = match k.code {
+            KeyCode::Up => {
+                a.choix = (a.choix + nb - 1) % nb;
+                None
+            }
+            KeyCode::Down | KeyCode::Tab => {
+                a.choix = (a.choix + 1) % nb;
+                None
+            }
+            KeyCode::Char('1') | KeyCode::Char('o') | KeyCode::Char('O') => Some(Decision::Oui),
+            KeyCode::Char('2') if nb == 3 => Some(Decision::OuiToujours),
+            KeyCode::Char('2') | KeyCode::Char('3') | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => Some(Decision::Non),
+            KeyCode::Enter => Some(if a.choix == 0 {
+                Decision::Oui
+            } else if a.choix == nb - 1 {
+                Decision::Non
+            } else {
+                Decision::OuiToujours
+            }),
+            _ => None,
+        };
+        if let Some(d) = decision {
+            self.repondre_accord(d);
+        }
+    }
+
+    fn touche(&mut self, k: KeyEvent) {
+        if k.kind == KeyEventKind::Release {
+            return;
+        }
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let maj = k.modifiers.contains(KeyModifiers::SHIFT);
+
+        if ctrl && !alt && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('C')) {
+            if !self.saisie.car.is_empty() {
+                self.saisie.vider();
+                return;
+            }
+            if self.dernier_ctrl_c.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                self.interrompre();
+                self.quitter = true;
+            } else {
+                self.dernier_ctrl_c = Some(Instant::now());
+                self.note = Some(("Ctrl+C encore une fois pour quitter".to_string(), Instant::now()));
+            }
+            return;
+        }
+        if self.accord.is_some() {
+            self.touche_accord(k);
+            return;
+        }
+
+        let menu = self.menu();
+        let choisi = menu.get(self.choix_menu.min(menu.len().saturating_sub(1))).map(|(c, _)| *c);
+        match k.code {
+            KeyCode::Esc => {
+                if self.occupe {
+                    self.interrompre();
+                } else if self.reprise.take().is_some() {
+                    self.info("Reprise abandonnée.");
+                }
+            }
+            KeyCode::BackTab => {
+                let m = self.mode().suivant();
+                self.perms.lock().unwrap().mode = m;
+            }
+            KeyCode::Tab => {
+                if let Some(c) = choisi {
+                    self.saisie.mettre(&format!("{c} "));
+                }
+            }
+            KeyCode::Enter => {
+                let fin_antislash = self.saisie.curseur > 0 && self.saisie.car[self.saisie.curseur - 1] == '\\';
+                if alt || maj {
+                    self.saisie.inserer('\n');
+                } else if fin_antislash {
+                    self.saisie.car[self.saisie.curseur - 1] = '\n';
+                } else {
+                    if let Some(c) = choisi {
+                        self.saisie.mettre(c);
+                    }
+                    self.choix_menu = 0;
+                    self.valider();
+                }
+            }
+            KeyCode::Char('j') if ctrl && !alt => self.saisie.inserer('\n'),
+            KeyCode::Char('o') if ctrl && !alt => self.basculer_reflexion(),
+            KeyCode::Char('u') if ctrl && !alt => self.saisie.vider(),
+            KeyCode::Char('a') if ctrl && !alt => self.saisie.curseur = self.saisie.debut_ligne(),
+            KeyCode::Char('e') if ctrl && !alt => self.saisie.curseur = self.saisie.fin_ligne(),
+            KeyCode::Char('d') if ctrl && !alt => {
+                if self.saisie.car.is_empty() {
+                    self.quitter = true;
+                }
+            }
+            KeyCode::Char('w') if ctrl && !alt => {
+                let fin = self.saisie.curseur;
+                self.saisie.mot_gauche();
+                let debut = self.saisie.curseur;
+                self.saisie.car.drain(debut..fin);
+            }
+            KeyCode::Char(c) if !ctrl || alt => {
+                // (Ctrl+Alt est la touche AltGr des claviers français : elle écrit des caractères.)
+                self.saisie.inserer(c);
+                self.choix_menu = 0;
+                self.pos_historique = None;
+            }
+            KeyCode::Backspace => {
+                if self.saisie.curseur > 0 {
+                    self.saisie.curseur -= 1;
+                    self.saisie.car.remove(self.saisie.curseur);
+                }
+                self.choix_menu = 0;
+            }
+            KeyCode::Delete => {
+                if self.saisie.curseur < self.saisie.car.len() {
+                    self.saisie.car.remove(self.saisie.curseur);
+                }
+            }
+            KeyCode::Left if ctrl => self.saisie.mot_gauche(),
+            KeyCode::Right if ctrl => self.saisie.mot_droite(),
+            KeyCode::Left => self.saisie.curseur = self.saisie.curseur.saturating_sub(1),
+            KeyCode::Right => self.saisie.curseur = (self.saisie.curseur + 1).min(self.saisie.car.len()),
+            KeyCode::Home if ctrl => self.defilement = usize::MAX / 2,
+            KeyCode::End if ctrl => self.defilement = 0,
+            KeyCode::Home => self.saisie.curseur = self.saisie.debut_ligne(),
+            KeyCode::End => self.saisie.curseur = self.saisie.fin_ligne(),
+            KeyCode::Up => {
+                if !menu.is_empty() {
+                    let i = self.choix_menu.min(menu.len() - 1);
+                    self.choix_menu = if i == 0 { menu.len() - 1 } else { i - 1 };
+                } else if self.saisie.plusieurs_lignes() && self.saisie.debut_ligne() > 0 {
+                    self.saisie.monter();
+                } else if !self.historique.is_empty() {
+                    let i = self.pos_historique.map(|i| i.saturating_sub(1)).unwrap_or(self.historique.len() - 1);
+                    self.pos_historique = Some(i);
+                    let t = self.historique[i].clone();
+                    self.saisie.mettre(&t);
+                }
+            }
+            KeyCode::Down => {
+                if !menu.is_empty() {
+                    self.choix_menu = (self.choix_menu + 1) % menu.len();
+                } else if self.saisie.plusieurs_lignes() && self.saisie.fin_ligne() < self.saisie.car.len() {
+                    self.saisie.descendre();
+                } else if let Some(i) = self.pos_historique {
+                    if i + 1 < self.historique.len() {
+                        self.pos_historique = Some(i + 1);
+                        let t = self.historique[i + 1].clone();
+                        self.saisie.mettre(&t);
+                    } else {
+                        self.pos_historique = None;
+                        self.saisie.vider();
+                    }
+                }
+            }
+            KeyCode::PageUp => self.defilement = self.defilement.saturating_add(10),
+            KeyCode::PageDown => self.defilement = self.defilement.saturating_sub(10),
+            _ => {}
+        }
+    }
+
+    /// Remplit l'écran d'une conversation d'exemple (option --demo et essais) : rien n'est envoyé au modèle.
+    pub fn remplir_demo(&mut self) {
+        let app = self;
+        app.appliquer_sante(Some(Sante { modele: "essai".into(), max_context: 131_072, charge: true, images: true }));
+        app.ajouter(Bloc::Personne("Corrige le calcul du total dans panier.rs".into()));
+        app.occupe = true;
+        app.evenement(Ev::Reflexion("Je dois d'abord lire le fichier pour voir comment le total est calculé.".into()));
+        app.evenement(Ev::Texte("Je regarde le fichier.".into()));
+        app.evenement(Ev::OutilDebut { id: "a".into(), resume: "Lire(src/panier.rs)".into() });
+        app.evenement(Ev::OutilFin { id: "a".into(), ok: true, apercu: "48 lignes".into(), vue: Vue::Rien });
+        app.evenement(Ev::OutilDebut { id: "b".into(), resume: "Modifier(src/panier.rs)".into() });
+        let vue = tools::faire_diff("fn total(p: &[f64]) -> f64 {\n    p.iter().sum::<f64>() * 1.2\n}\n", "fn total(p: &[f64]) -> f64 {\n    let brut: f64 = p.iter().sum();\n    brut * TVA\n}\n");
+        app.evenement(Ev::OutilFin { id: "b".into(), ok: true, apercu: "modifié, +2 −1 lignes".into(), vue });
+        app.evenement(Ev::OutilDebut { id: "c".into(), resume: "Étapes du travail".into() });
+        app.evenement(Ev::OutilFin {
+            id: "c".into(),
+            ok: true,
+            apercu: "1 sur 3 faite".into(),
+            vue: Vue::Taches(vec![
+                tools::Tache { texte: "Lire le calcul".into(), etat: "completed".into() },
+                tools::Tache { texte: "Corriger la TVA".into(), etat: "in_progress".into() },
+                tools::Tache { texte: "Lancer les tests".into(), etat: "pending".into() },
+            ]),
+        });
+        app.evenement(Ev::Texte("## Résultat\n\nLe total utilisait un **taux écrit en dur**. Il passe par `TVA` :\n\n- lecture de `src/panier.rs:12`\n- correction du calcul\n\n```rust\nbrut * TVA\n```\n".into()));
+        app.evenement(Ev::Usage { usage: Usage { prompt: 24_000, reponse: 900, en_cache: 23_000, reflexion: 300 }, vitesse: Some(98.0) });
+        app.activite = "Commande(cargo test)".into();
+        let (tx, _rx) = mpsc::channel();
+        app.recevoir(Msg::Demande(
+            Demande {
+                resume: "Commande(cargo test)".into(),
+                detail: "cargo test --all\n\nLance les tests du projet".into(),
+                vue: Vue::Rien,
+                toujours: Some("Oui, et ne plus demander pour les commandes « cargo test … » pendant la session".into()),
+            },
+            tx,
+        ));
+    }
+
+
+    /// Prépare l'écran pour une image de contrôle : l'état du serveur est demandé une fois, sans attendre.
+    pub fn preparer_image(&mut self) {
+        let s = api::sante(&self.cfg.base_url, Duration::from_millis(600));
+        self.appliquer_sante(s);
+    }
+
+    /// La demande donnée au lancement : elle part dès que le modèle est prêt.
+    pub fn premier_message(&mut self, texte: String) {
+        self.file.push_back(texte);
+    }
+
+    pub fn reprendre_derniere(&mut self) {
+        match session::lister(&self.cfg.cwd).first() {
+            Some(r) => {
+                let _ = self.tx_cmd.send(Cmd::Reprendre(r.fichier.clone()));
+            }
+            None => self.info("Aucune conversation à reprendre dans ce dossier : c'en est une nouvelle."),
+        }
+    }
+
+    /// Reprend la conversation qui porte ce nom (le nom de son fichier, sans l'extension).
+    pub fn reprendre_nom(&mut self, nom: &str) {
+        let fichier = session::dossier_sessions(&self.cfg.cwd).join(format!("{}.jsonl", nom.trim_end_matches(".jsonl")));
+        if fichier.is_file() {
+            let _ = self.tx_cmd.send(Cmd::Reprendre(fichier));
+        } else {
+            self.info(format!("Conversation introuvable : {nom}. Tapez /reprendre pour voir la liste."));
+        }
+    }
+
+    pub fn ouvrir_reprise(&mut self) {
+        self.commande("/reprendre");
+    }
+
+    /// La boucle de l'écran : lire les messages de l'assistant, dessiner, lire le clavier.
+    pub fn tourner<B: ratatui::backend::Backend>(&mut self, terminal: &mut ratatui::Terminal<B>) -> std::io::Result<()> {
+        if self.cfg.moteur_auto {
+            self.lancer_moteur();
+        }
+        self.surveiller_serveur();
+        let mut a_dessiner = true;
+        let mut dernier = Instant::now();
+        let mut controle_moteur = Instant::now();
+        while !self.quitter {
+            while let Ok(m) = self.rx_msg.try_recv() {
+                self.recevoir(m);
+                a_dessiner = true;
+            }
+            if controle_moteur.elapsed() > Duration::from_millis(900) {
+                controle_moteur = Instant::now();
+                self.surveiller_moteur();
+                // pendant le chargement, le compteur de temps avance à l'écran
+                a_dessiner |= self.en_demarrage();
+            }
+            if self.note.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(2)) {
+                self.note = None;
+                a_dessiner = true;
+            }
+            if a_dessiner || (self.occupe && dernier.elapsed() > Duration::from_millis(90)) {
+                terminal.draw(|f| self.dessiner(f))?;
+                a_dessiner = false;
+                dernier = Instant::now();
+            }
+            if event::poll(Duration::from_millis(40))? {
+                // Tout ce qui est déjà arrivé est traité d'un coup. Un texte collé arrive touche par touche :
+                // une Entrée suivie aussitôt d'une autre touche est donc un saut de ligne collé, pas un envoi.
+                let mut entree: Option<KeyEvent> = None;
+                loop {
+                    match event::read()? {
+                        Event::Key(k) if k.kind == KeyEventKind::Release => {}
+                        Event::Key(k) => {
+                            if entree.take().is_some() {
+                                self.saisie.inserer('\n');
+                            }
+                            if k.code == KeyCode::Enter && k.modifiers.is_empty() && self.accord.is_none() {
+                                entree = Some(k);
+                            } else {
+                                self.touche(k);
+                            }
+                        }
+                        Event::Mouse(m) => match m.kind {
+                            MouseEventKind::ScrollUp => self.defilement = self.defilement.saturating_add(3),
+                            MouseEventKind::ScrollDown => self.defilement = self.defilement.saturating_sub(3),
+                            _ => {}
+                        },
+                        Event::Paste(t) => {
+                            for c in t.chars().filter(|&c| c != '\r') {
+                                self.saisie.inserer(c);
+                            }
+                        }
+                        _ => {}
+                    }
+                    a_dessiner = true;
+                    let attente = if entree.is_some() { 3 } else { 0 };
+                    if self.quitter || !event::poll(Duration::from_millis(attente))? {
+                        break;
+                    }
+                }
+                if let Some(k) = entree {
+                    self.touche(k);
+                }
+            }
+        }
+        let _ = self.tx_cmd.send(Cmd::Quitter);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod essais {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn appli() -> App {
+        let mut cfg = Config::defaut(std::env::temp_dir());
+        cfg.base_url = "http://127.0.0.1:9".to_string();
+        cfg.nom_affiche = "modèle d'essai".to_string();
+        App::nouvelle(cfg)
+    }
+
+    fn touche(app: &mut App, code: KeyCode) {
+        app.touche(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn taper(app: &mut App, texte: &str) {
+        for c in texte.chars() {
+            touche(app, KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn dessine_a_toutes_les_tailles_sans_erreur() {
+        let mut app = appli();
+        app.remplir_demo();
+        let (tx, _rx) = mpsc::channel();
+        app.recevoir(Msg::Demande(
+            Demande {
+                resume: "Commande(cargo test)".into(),
+                detail: "cargo test --all\n\nLance les tests du projet".into(),
+                vue: Vue::Rien,
+                toujours: Some("Oui, et ne plus demander pour les commandes « cargo test … » pendant la session".into()),
+            },
+            tx,
+        ));
+        for (l, h) in [(34u16, 10u16), (40, 12), (60, 20), (112, 34), (200, 60), (20, 5)] {
+            let mut t = Terminal::new(TestBackend::new(l, h)).unwrap();
+            t.draw(|f| app.dessiner(f)).unwrap();
+        }
+        app.repondre_accord(Decision::Non);
+        app.montrer_reflexion = true;
+        taper(&mut app, "une saisie assez longue pour passer à la ligne plusieurs fois de suite dans une fenêtre étroite");
+        for (l, h) in [(34u16, 10u16), (50, 14), (112, 34)] {
+            let mut t = Terminal::new(TestBackend::new(l, h)).unwrap();
+            t.draw(|f| app.dessiner(f)).unwrap();
+        }
+    }
+
+    #[test]
+    fn image_de_demonstration() {
+        let mut app = appli();
+        app.remplir_demo();
+        let (tx, _rx) = mpsc::channel();
+        app.recevoir(Msg::Demande(
+            Demande {
+                resume: "Commande(cargo test)".into(),
+                detail: "cargo test --all\n\nLance les tests du projet".into(),
+                vue: Vue::Rien,
+                toujours: Some("Oui, et ne plus demander pour les commandes « cargo test … » pendant la session".into()),
+            },
+            tx,
+        ));
+        let mut t = Terminal::new(TestBackend::new(112, 44)).unwrap();
+        t.draw(|f| app.dessiner(f)).unwrap();
+        let fichier = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("shots").join("demo.png");
+        crate::shot::enregistrer(t.backend().buffer(), &fichier, None).unwrap();
+        assert!(std::fs::metadata(&fichier).unwrap().len() > 5000);
+    }
+
+    #[test]
+    fn saisie_menu_et_commandes() {
+        let mut app = appli();
+        taper(&mut app, "/eff");
+        assert_eq!(app.menu().len(), 1);
+        touche(&mut app, KeyCode::Tab);
+        assert_eq!(app.saisie.texte(), "/effort ");
+        taper(&mut app, "max");
+        touche(&mut app, KeyCode::Enter);
+        assert_eq!(app.cfg.effort, "xhigh");
+        assert!(app.saisie.car.is_empty());
+
+        // Maj+Tab fait tourner les modes d'accord.
+        assert_eq!(app.mode(), Mode::Normal);
+        touche(&mut app, KeyCode::BackTab);
+        assert_eq!(app.mode(), Mode::AccepteModifs);
+        touche(&mut app, KeyCode::BackTab);
+        assert_eq!(app.mode(), Mode::Plan);
+
+        // Saisie sur plusieurs lignes et déplacements.
+        taper(&mut app, "abc");
+        app.touche(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        taper(&mut app, "de");
+        assert_eq!(app.saisie.texte(), "abc\nde");
+        touche(&mut app, KeyCode::Up);
+        assert_eq!(app.saisie.curseur, 2);
+        touche(&mut app, KeyCode::Down);
+        assert_eq!(app.saisie.curseur, 6);
+        app.touche(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert!(app.saisie.car.is_empty());
+
+        // AltGr (Ctrl+Alt) écrit bien ses caractères : @, #, {, [ sur un clavier français.
+        app.touche(KeyEvent::new(KeyCode::Char('@'), KeyModifiers::CONTROL | KeyModifiers::ALT));
+        assert_eq!(app.saisie.texte(), "@");
+
+        // L'historique revient avec la flèche du haut.
+        app.saisie.vider();
+        touche(&mut app, KeyCode::Up);
+        assert_eq!(app.saisie.texte(), "/effort max");
+    }
+
+    #[test]
+    fn une_demande_pendant_le_travail_attend_son_tour() {
+        let mut app = appli();
+        app.occupe = true;
+        taper(&mut app, "ensuite fais les tests");
+        touche(&mut app, KeyCode::Enter);
+        assert_eq!(app.file.len(), 1);
+        // Échap interrompt et vide la file.
+        touche(&mut app, KeyCode::Esc);
+        assert!(app.file.is_empty());
+        assert!(app.annule.load(Ordering::Relaxed));
+    }
+}

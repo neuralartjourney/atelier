@@ -1,0 +1,594 @@
+//! La boucle de travail : envoyer la conversation, lire la réponse, exécuter les outils demandés, recommencer.
+
+use crate::api::{self, ErreurApi, Flux, Usage};
+use crate::config::{dossier_appli, dossier_utilisateur, Config};
+use crate::permissions::{Decision, Permissions, Verdict};
+use crate::session::{self, Session};
+use crate::tools::{self, EtatOutils, Sortie, Vue};
+use base64::Engine;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Place gardée pour écrire le résumé (13000 jetons).
+pub const RESERVE_RESUME: u64 = 13_000;
+/// Place gardée pour la réponse du modèle, au plus (20000 jetons).
+pub const RESERVE_REPONSE_MAX: u64 = 20_000;
+
+/// Le nombre de jetons à partir duquel la conversation est résumée d'office.
+/// La règle : mémoire du modèle, moins la place de la réponse (20000 au plus), moins 13000 ;
+/// un pourcentage réglé peut l'abaisser.
+pub fn seuil_compactage(cfg: &Config) -> u64 {
+    let reponse = cfg.max_tokens.unwrap_or(RESERVE_REPONSE_MAX).min(RESERVE_REPONSE_MAX);
+    let utile = cfg.max_context.saturating_sub(reponse);
+    let seuil = utile.saturating_sub(RESERVE_RESUME);
+    match cfg.compact_pct.filter(|p| *p > 0.0 && *p <= 100.0) {
+        Some(p) => seuil.min((utile as f64 * (p / 100.0)).floor() as u64),
+        // Choix de cette appli pour un petit modèle, où la règle donnerait presque rien : au moins la moitié.
+        None => seuil.max(cfg.max_context / 2),
+    }
+}
+pub const MEMOIRE_CARACTERES_MAX: usize = 30_000;
+pub const IMAGES_MAX: usize = 4;
+pub const IMAGE_OCTETS_MAX: u64 = 8_000_000;
+
+/// Ce que la boucle fait savoir à l'écran (ou à la sortie standard).
+pub enum Ev {
+    Attente,
+    Lecture { fait: u64, total: u64 },
+    Reflexion(String),
+    Texte(String),
+    OutilPrepare(String),
+    OutilDebut { id: String, resume: String },
+    OutilFin { id: String, ok: bool, apercu: String, vue: Vue },
+    Activite(String),
+    Usage { usage: Usage, vitesse: Option<f64> },
+    Info(String),
+    Erreur(String),
+    RendreSaisie(String),
+    Efface,
+    Charge(Vec<Value>),
+    FinTour,
+}
+
+pub struct Demande {
+    pub resume: String,
+    pub detail: String,
+    pub vue: Vue,
+    pub toujours: Option<String>,
+}
+
+pub trait Facade {
+    fn emettre(&mut self, ev: Ev);
+    fn demander(&mut self, d: Demande) -> Decision;
+}
+
+pub struct Agent {
+    pub cfg: Config,
+    pub messages: Vec<Value>,
+    pub etat: EtatOutils,
+    pub perms: Arc<Mutex<Permissions>>,
+    pub annule: Arc<AtomicBool>,
+    pub http: ureq::Agent,
+    pub systeme: String,
+    pub dernier_usage: Option<Usage>,
+    pub session: Session,
+    pub fichiers_memoire: Vec<PathBuf>,
+    archives: u32,
+}
+
+const CONSIGNE_RESUME: &str = "[RÉSUMÉ DEMANDÉ] La mémoire de cette conversation est presque pleine. Tout ce qui précède va être remplacé par le texte que vous écrivez maintenant : n'appelez aucun outil. Rédigez une note de passation factuelle qui permette de reprendre le travail sans rien redemander, avec ces rubriques :\n1. La demande de la personne et son but, avec ses mots quand ils comptent.\n2. Ce qui a été fait, dans l'ordre, et le résultat de chaque étape.\n3. Les fichiers, dossiers, commandes et valeurs qui comptent, avec leurs noms exacts.\n4. Les décisions prises et pourquoi.\n5. Les erreurs rencontrées et comment elles ont été réglées, ou non.\n6. Les consignes et préférences de la personne.\n7. Le travail en cours et la prochaine étape.\nN'écrivez que ce qui s'est vraiment passé.";
+
+const CONSIGNE_ASSISTANT: &str = "Vous êtes un assistant secondaire. On vous confie une seule tâche, décrite dans le message qui suit. Faites-la avec vos outils, sans poser de question, puis terminez par un compte rendu court et précis : ce que vous avez trouvé ou fait, avec les chemins des fichiers et les numéros de ligne utiles. Votre compte rendu est la seule chose que votre commanditaire verra.";
+
+fn lire_memoire(chemin: &Path) -> Option<String> {
+    let texte = std::fs::read_to_string(chemin).ok()?;
+    let texte = texte.trim();
+    if texte.is_empty() {
+        return None;
+    }
+    Some(texte.chars().take(MEMOIRE_CARACTERES_MAX).collect())
+}
+
+/// Les fichiers de consignes de la personne : le sien (global), puis ceux du projet.
+pub fn fichiers_memoire(cfg: &Config) -> Vec<PathBuf> {
+    let mut liste = Vec::new();
+    let globaux = [
+        dossier_appli().join("ATELIER.md"),
+        dossier_utilisateur().join(".claude").join("CLAUDE.md"),
+    ];
+    if let Some(g) = globaux.iter().find(|p| p.is_file()) {
+        liste.push(g.clone());
+    }
+    for nom in ["ATELIER.md", "AGENTS.md", "CLAUDE.md"] {
+        let p = cfg.cwd.join(nom);
+        if p.is_file() {
+            liste.push(p);
+        }
+    }
+    liste
+}
+
+pub fn consignes(cfg: &Config, memoire: &[PathBuf]) -> String {
+    if let Some(s) = &cfg.system_override {
+        return s.clone();
+    }
+    let git = cfg.cwd.join(".git").exists();
+    let mut t = format!(
+        "Vous êtes Atelier, un assistant de programmation qui travaille dans le terminal de la personne, directement sur son ordinateur. Vous l'aidez à comprendre, écrire, corriger et faire tourner du code et des fichiers, à l'aide de vos outils.\n\n\
+# Façon de travailler\n\
+- Vérifiez avant d'affirmer : lisez les fichiers et lancez les commandes plutôt que de supposer.\n\
+- Lisez un fichier avec Read avant de le modifier. Pour un petit changement, Edit ; pour un fichier entier, Write.\n\
+- Pour trouver un fichier : Glob. Pour trouver un texte dans les fichiers : Grep. Shell sert au reste : construire, tester, git.\n\
+- Quand plusieurs lectures ou recherches sont indépendantes, demandez-les dans la même réponse.\n\
+- Pour un travail de trois étapes ou plus, tenez la liste des étapes avec TodoWrite et cochez-les au fur et à mesure.\n\
+- Pour une longue exploration, confiez-la à Agent : seule sa conclusion revient dans la conversation.\n\
+- Faites ce qui est demandé, sans ajouter de fonctions ni de fichiers qu'on ne vous a pas demandés.\n\
+- Après une modification, vérifiez quand c'est possible : compiler, lancer les tests, relire le résultat.\n\
+- Quand une commande échoue, lisez l'erreur et changez quelque chose avant de réessayer.\n\
+- Ne supprimez rien et n'envoyez rien hors de l'ordinateur sans que la personne l'ait demandé.\n\
+- Si la personne refuse une action, ne cherchez pas à la contourner : demandez-lui ce qu'elle préfère.\n\
+- Continuez jusqu'à ce que la demande soit vraiment finie ; ne vous arrêtez pas sur une intention.\n\n\
+# Réponses\n\
+- Répondez dans la langue de la personne, le français par défaut, avec des mots simples et sans longueur.\n\
+- Markdown simple. Citez un endroit du code sous la forme chemin:ligne.\n\
+- À la fin d'un travail, dites en deux ou trois phrases ce qui a été fait, ce qui a été vérifié et ce qui reste.\n\n\
+# Environnement\n\
+- Dossier de travail : {}\n\
+- Système : {} ; les commandes de Shell sont du {}.\n\
+- Dépôt git : {}\n\
+- Date : {}\n",
+        cfg.cwd.display(),
+        if cfg!(windows) { "Windows" } else { std::env::consts::OS },
+        if cfg!(windows) { "PowerShell" } else { "sh" },
+        if git { "oui" } else { "non" },
+        chrono::Local::now().format("%Y-%m-%d"),
+    );
+    for d in &cfg.extra_dirs {
+        t.push_str(&format!("- Autre dossier autorisé : {}\n", d.display()));
+    }
+    for f in memoire {
+        if let Some(contenu) = lire_memoire(f) {
+            t.push_str(&format!("\n# Consignes de la personne ({})\nElles passent avant les règles générales ci-dessus.\n\n{contenu}\n", f.display()));
+        }
+    }
+    if let Some(s) = &cfg.system_append {
+        t.push_str(&format!("\n{s}\n"));
+    }
+    t
+}
+
+/// Le contenu d'un message de la personne : son texte, plus les images dont elle a écrit le chemin.
+pub fn contenu_utilisateur(cfg: &Config, texte: &str) -> Value {
+    let re = regex::Regex::new(r#"(?i)"([^"\r\n]+\.(?:png|jpe?g|gif|bmp|webp))"|(\S+\.(?:png|jpe?g|gif|bmp|webp))"#).unwrap();
+    let mut images = Vec::new();
+    for c in re.captures_iter(texte) {
+        let brut = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str()).unwrap_or("");
+        let chemin = tools::resoudre(cfg, brut);
+        let Ok(meta) = std::fs::metadata(&chemin) else { continue };
+        if !meta.is_file() || meta.len() > IMAGE_OCTETS_MAX || images.len() >= IMAGES_MAX {
+            continue;
+        }
+        let Ok(octets) = std::fs::read(&chemin) else { continue };
+        let genre = match chemin.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
+            Some("jpg" | "jpeg") => "jpeg",
+            Some("gif") => "gif",
+            Some("bmp") => "bmp",
+            Some("webp") => "webp",
+            _ => "png",
+        };
+        let code = base64::engine::general_purpose::STANDARD.encode(octets);
+        images.push(json!({"type": "image_url", "image_url": {"url": format!("data:image/{genre};base64,{code}")}}));
+    }
+    if images.is_empty() {
+        return json!(texte);
+    }
+    let mut parties = vec![json!({"type": "text", "text": texte})];
+    parties.extend(images);
+    Value::Array(parties)
+}
+
+fn raccourcir_pour_resume(messages: &[Value]) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|m| {
+            let mut m = m.clone();
+            if m.get("role").and_then(Value::as_str) == Some("tool") {
+                if let Some(c) = m.get("content").and_then(Value::as_str) {
+                    if c.chars().count() > 3000 {
+                        m["content"] = json!(tools::tronquer_milieu(c, 3000));
+                    }
+                }
+            }
+            if let Some(obj) = m.as_object_mut() {
+                obj.remove("reasoning_content");
+            }
+            m
+        })
+        .collect()
+}
+
+fn texte_archive(messages: &[Value]) -> String {
+    let mut t = String::from("# Historique complet de la conversation avant résumé\n");
+    for m in messages {
+        let role = m.get("role").and_then(Value::as_str).unwrap_or("?");
+        t.push_str(&format!("\n## {role}\n"));
+        t.push_str(&session::texte_de(&m["content"]));
+        t.push('\n');
+        if let Some(appels) = m.get("tool_calls").and_then(Value::as_array) {
+            for a in appels {
+                t.push_str(&format!(
+                    "[appel {} {}]\n",
+                    a.pointer("/function/name").and_then(Value::as_str).unwrap_or(""),
+                    a.pointer("/function/arguments").and_then(Value::as_str).unwrap_or("")
+                ));
+            }
+        }
+    }
+    t
+}
+
+impl Agent {
+    pub fn nouveau(cfg: Config) -> Agent {
+        let memoire = fichiers_memoire(&cfg);
+        let systeme = consignes(&cfg, &memoire);
+        Agent {
+            perms: Arc::new(Mutex::new(Permissions::nouvelles(&cfg))),
+            session: Session::nouvelle(&cfg.cwd),
+            messages: Vec::new(),
+            etat: EtatOutils::default(),
+            annule: Arc::new(AtomicBool::new(false)),
+            http: api::agent_http(Duration::from_secs(900)),
+            systeme,
+            dernier_usage: None,
+            fichiers_memoire: memoire,
+            archives: 0,
+            cfg,
+        }
+    }
+
+    fn annule(&self) -> bool {
+        self.annule.load(Ordering::Relaxed)
+    }
+
+    pub fn effacer(&mut self) {
+        self.messages.clear();
+        self.etat = EtatOutils::default();
+        self.dernier_usage = None;
+        self.session = Session::nouvelle(&self.cfg.cwd);
+        self.fichiers_memoire = fichiers_memoire(&self.cfg);
+        self.systeme = consignes(&self.cfg, &self.fichiers_memoire);
+    }
+
+    pub fn reprendre(&mut self, fichier: &Path) -> bool {
+        let Some(messages) = session::charger(fichier) else { return false };
+        self.messages = messages;
+        self.etat = EtatOutils::default();
+        self.dernier_usage = None;
+        self.session = Session::reprise(fichier, &self.cfg.cwd);
+        true
+    }
+
+    fn outils(&self, profondeur: u8) -> Vec<Value> {
+        tools::definitions(profondeur == 0)
+            .into_iter()
+            .filter(|d| {
+                let nom = d.pointer("/function/name").and_then(Value::as_str).unwrap_or("");
+                let interdit = self.cfg.outils_interdits.iter().any(|x| tools::nom_canonique(x) == nom);
+                let permis = self.cfg.outils_permis.as_ref().is_none_or(|l| l.iter().any(|x| tools::nom_canonique(x) == nom));
+                !interdit && permis
+            })
+            .collect()
+    }
+
+    fn corps(&self, messages: &[Value], profondeur: u8) -> Value {
+        let systeme = if profondeur == 0 { self.systeme.clone() } else { format!("{CONSIGNE_ASSISTANT}\n\nDossier de travail : {}. Les commandes de Shell sont du PowerShell. Répondez en français.", self.cfg.cwd.display()) };
+        let mut tout = vec![json!({"role": "system", "content": systeme})];
+        tout.extend(messages.iter().cloned());
+        let mut corps = json!({
+            "messages": tout,
+            "stream": true,
+            "reasoning_effort": self.cfg.effort,
+            "return_progress": true,
+        });
+        let outils = self.outils(profondeur);
+        if !outils.is_empty() {
+            corps["tools"] = Value::Array(outils);
+        }
+        if !self.cfg.model.is_empty() {
+            corps["model"] = json!(self.cfg.model);
+        }
+        if let Some(n) = self.cfg.max_tokens {
+            corps["max_tokens"] = json!(n);
+        }
+        corps
+    }
+
+    /// Un tour complet à partir d'un message de la personne.
+    pub fn tour(&mut self, texte: &str, f: &mut dyn Facade) -> Result<String, String> {
+        self.annule.store(false, Ordering::Relaxed);
+        let contenu = contenu_utilisateur(&self.cfg, texte);
+        let mut messages = std::mem::take(&mut self.messages);
+        let avant = messages.len();
+        messages.push(json!({"role": "user", "content": contenu}));
+        let resultat = self.boucle(&mut messages, f, 0);
+        if resultat.is_err() && messages.len() == avant + 1 {
+            // Rien n'a été répondu : le message est rendu à la personne au lieu de rester sans suite.
+            messages.pop();
+            f.emettre(Ev::RendreSaisie(texte.to_string()));
+        }
+        self.messages = messages;
+        self.session.sauver(&self.messages);
+        if let Err(e) = &resultat {
+            f.emettre(if self.annule() { Ev::Info(e.clone()) } else { Ev::Erreur(e.clone()) });
+        }
+        f.emettre(Ev::FinTour);
+        resultat
+    }
+
+    fn boucle(&mut self, messages: &mut Vec<Value>, f: &mut dyn Facade, profondeur: u8) -> Result<String, String> {
+        let principal = profondeur == 0;
+        let mut relance_vide = false;
+        let mut reessai_contexte = false;
+        for _ in 0..self.cfg.max_turns {
+            if self.annule() {
+                return Err("Interrompu.".to_string());
+            }
+            if principal && self.contexte_presque_plein() {
+                self.compacter(messages, f, true)?;
+            }
+            let corps = self.corps(messages, profondeur);
+            if principal {
+                f.emettre(Ev::Attente);
+            }
+            let rep = api::discuter(&self.http, &self.cfg.base_url, &corps, &self.annule, &mut |flux| match flux {
+                Flux::Lecture { fait, total } => f.emettre(Ev::Lecture { fait, total }),
+                Flux::Reflexion(t) if principal => f.emettre(Ev::Reflexion(t)),
+                Flux::Texte(t) if principal => f.emettre(Ev::Texte(t)),
+                Flux::OutilDebut(n) if principal => f.emettre(Ev::OutilPrepare(tools::nom_canonique(&n))),
+                _ => {}
+            });
+            let rep = match rep {
+                Ok(r) => r,
+                Err(ErreurApi::Contexte(_)) if principal && !reessai_contexte && messages.len() > 2 => {
+                    reessai_contexte = true;
+                    self.compacter(messages, f, true)?;
+                    continue;
+                }
+                Err(e) => return Err(e.message()),
+            };
+            if principal {
+                if let Some(u) = rep.usage {
+                    self.dernier_usage = Some(u);
+                    f.emettre(Ev::Usage { usage: u, vitesse: rep.vitesse });
+                }
+            }
+
+            // Le message du modèle est gardé tel qu'il l'a écrit, réflexion comprise : le serveur
+            // retrouve ainsi le début de la conversation déjà lu et ne relit que la suite.
+            let mut message = json!({"role": "assistant", "content": rep.texte});
+            if !rep.reflexion.is_empty() {
+                message["reasoning_content"] = json!(rep.reflexion);
+            }
+            let mut appels: Vec<(String, String, Value, Option<String>)> = Vec::new();
+            for a in &rep.appels {
+                let nom = tools::nom_canonique(&a.nom);
+                let brut = if a.arguments.trim().is_empty() { "{}" } else { a.arguments.as_str() };
+                match serde_json::from_str::<Value>(brut) {
+                    Ok(v) if v.is_object() => appels.push((a.id.clone(), nom, v, None)),
+                    _ => appels.push((a.id.clone(), nom, json!({}), Some(format!(
+                        "Les arguments de l'appel ne sont pas un objet JSON valide et n'ont pas pu être lus. Recommencez l'appel avec des arguments corrects. Reçu : {}",
+                        a.arguments.chars().take(300).collect::<String>()
+                    )))),
+                }
+            }
+            if !appels.is_empty() {
+                message["tool_calls"] = Value::Array(
+                    appels
+                        .iter()
+                        .map(|(id, nom, args, _)| json!({"id": id, "type": "function", "function": {"name": nom, "arguments": args.to_string()}}))
+                        .collect(),
+                );
+            }
+            messages.push(message);
+
+            if appels.is_empty() {
+                if rep.fin == "length" && principal {
+                    f.emettre(Ev::Info("La réponse a été coupée : la limite de longueur est atteinte. Écrivez « continue » pour la suite.".to_string()));
+                }
+                if rep.texte.trim().is_empty() && rep.fin != "length" && !relance_vide {
+                    // Le modèle a réfléchi sans rien dire : une seule relance.
+                    relance_vide = true;
+                    messages.push(json!({"role": "user", "content": "[Rappel automatique] Votre dernière réponse était vide. Donnez votre réponse à la personne, ou poursuivez le travail avec vos outils."}));
+                    continue;
+                }
+                return Ok(rep.texte);
+            }
+
+            let mut refuse = false;
+            for (id, nom, args, illisible) in appels {
+                let resume = tools::resume(&self.cfg, &nom, &args);
+                if principal {
+                    f.emettre(Ev::OutilDebut { id: id.clone(), resume: resume.clone() });
+                } else {
+                    f.emettre(Ev::Activite(resume.clone()));
+                }
+                let sortie = if let Some(m) = illisible {
+                    Sortie::echec(m)
+                } else if refuse {
+                    Sortie::echec("Non exécuté : la personne a refusé l'action précédente.")
+                } else if self.annule() {
+                    Sortie::echec("Non exécuté : la personne a interrompu le travail.")
+                } else {
+                    let (s, non) = self.appeler(&nom, &args, &resume, f, profondeur);
+                    refuse = non;
+                    s
+                };
+                if principal {
+                    f.emettre(Ev::OutilFin { id: id.clone(), ok: !sortie.erreur, apercu: sortie.apercu.clone(), vue: sortie.vue.clone() });
+                }
+                messages.push(json!({"role": "tool", "tool_call_id": id, "name": nom, "content": sortie.texte}));
+            }
+            if refuse {
+                return Ok(String::new());
+            }
+            if self.annule() {
+                return Err("Interrompu.".to_string());
+            }
+        }
+        Err(format!("Arrêt après {} allers-retours avec le modèle (limite de sécurité). Écrivez « continue » pour poursuivre.", self.cfg.max_turns))
+    }
+
+    /// Exécute un appel d'outil après avoir vérifié qu'il est permis. Le second résultat dit si la personne a refusé.
+    fn appeler(&mut self, nom: &str, args: &Value, resume: &str, f: &mut dyn Facade, profondeur: u8) -> (Sortie, bool) {
+        let verdict = self.perms.lock().unwrap().decider(&self.cfg, nom, args);
+        match verdict {
+            Verdict::Refuse(m) => return (Sortie::echec(m), false),
+            Verdict::Demander { toujours } => {
+                // Pour une écriture, on montre ce qui changerait ; si elle est impossible, inutile de demander.
+                let vue = if nom == "Write" || nom == "Edit" {
+                    match tools::simuler(&self.cfg, &self.etat, nom, args) {
+                        Ok((_, ancien, nouveau)) => tools::faire_diff(ancien.as_deref().unwrap_or(""), &nouveau),
+                        Err(e) => return (Sortie::echec(e), false),
+                    }
+                } else {
+                    Vue::Rien
+                };
+                let detail = match nom {
+                    "Shell" => {
+                        let c = args.get("command").and_then(Value::as_str).unwrap_or("");
+                        match args.get("description").and_then(Value::as_str).filter(|d| !d.trim().is_empty()) {
+                            Some(d) => format!("{c}\n\n{d}"),
+                            None => c.to_string(),
+                        }
+                    }
+                    "WebFetch" => args.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+                    "Write" | "Edit" => tools::resoudre(&self.cfg, args.get("file_path").and_then(Value::as_str).unwrap_or("")).display().to_string(),
+                    _ => args.to_string(),
+                };
+                let decision = f.demander(Demande { resume: resume.to_string(), detail, vue, toujours: toujours.as_ref().map(|(l, _)| l.clone()) });
+                match decision {
+                    Decision::Non => return (Sortie::echec("La personne a refusé cette action. Ne la retentez pas : attendez ses consignes."), true),
+                    Decision::OuiToujours => {
+                        if let Some((_, t)) = &toujours {
+                            self.perms.lock().unwrap().retenir(t);
+                        }
+                    }
+                    Decision::Oui => {}
+                }
+            }
+            Verdict::Autorise => {}
+        }
+        if nom == "Agent" {
+            if profondeur > 0 {
+                return (Sortie::echec("Un assistant secondaire ne peut pas en lancer un autre."), false);
+            }
+            return (self.assistant_secondaire(args, f), false);
+        }
+        (tools::executer(&self.cfg, &mut self.etat, &self.http, &self.annule, nom, args), false)
+    }
+
+    fn assistant_secondaire(&mut self, args: &Value, f: &mut dyn Facade) -> Sortie {
+        let Some(consigne) = args.get("prompt").and_then(Value::as_str).filter(|p| !p.trim().is_empty()) else {
+            return Sortie::echec("Il manque prompt (la consigne de l'assistant secondaire).");
+        };
+        let mut messages = vec![json!({"role": "user", "content": consigne})];
+        match self.boucle(&mut messages, f, 1) {
+            Ok(texte) if !texte.trim().is_empty() => {
+                let appels = messages.iter().filter(|m| m.get("role").and_then(Value::as_str) == Some("tool")).count();
+                Sortie { texte, erreur: false, apercu: format!("terminé, {appels} action{}", if appels > 1 { "s" } else { "" }), vue: Vue::Rien }
+            }
+            Ok(_) => Sortie::echec("L'assistant secondaire n'a rien répondu."),
+            Err(e) => Sortie::echec(format!("L'assistant secondaire s'est arrêté : {e}")),
+        }
+    }
+
+    pub fn contexte_utilise(&self) -> u64 {
+        self.dernier_usage.map(|u| u.prompt + u.reponse).unwrap_or(0)
+    }
+
+    fn contexte_presque_plein(&self) -> bool {
+        self.cfg.max_context > 0 && self.contexte_utilise() >= seuil_compactage(&self.cfg)
+    }
+
+    /// Fait résumer la conversation par le modèle et remplace l'historique par ce résumé.
+    pub fn compacter(&mut self, messages: &mut Vec<Value>, f: &mut dyn Facade, en_cours: bool) -> Result<(), String> {
+        if messages.len() < 2 {
+            return Err("Il n'y a pas encore assez de conversation à résumer.".to_string());
+        }
+        f.emettre(Ev::Activite("Résumé de la conversation pour libérer de la mémoire…".to_string()));
+        self.archives += 1;
+        let archive = dossier_appli().join("archives").join(format!("{}-{}.md", self.session.id, self.archives));
+        let archive_ok = archive.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok())
+            && std::fs::write(&archive, texte_archive(messages)).is_ok();
+
+        // Premier essai avec la conversation intacte : le serveur l'a déjà lue, seule la consigne s'ajoute.
+        let mut a_resumer = messages.clone();
+        let mut raccourci = false;
+        let resume = loop {
+            let mut envoi = vec![json!({"role": "system", "content": self.systeme})];
+            envoi.extend(a_resumer.iter().cloned());
+            envoi.push(json!({"role": "user", "content": CONSIGNE_RESUME}));
+            let effort = if self.cfg.effort == "off" { "off" } else { "low" };
+            match api::demander_simple(&self.http, &self.cfg.base_url, &self.cfg.model, envoi, effort, &self.annule, &mut |flux| {
+                if let Flux::Lecture { fait, total } = flux {
+                    f.emettre(Ev::Lecture { fait, total });
+                }
+            }) {
+                Ok(r) if !r.texte.trim().is_empty() => break r.texte,
+                Ok(_) => return Err("Le résumé est revenu vide ; la conversation est gardée telle quelle.".to_string()),
+                Err(ErreurApi::Contexte(_)) if !raccourci => {
+                    // La demande de résumé ne tient pas : on allège d'abord les longs résultats d'outils.
+                    raccourci = true;
+                    a_resumer = raccourcir_pour_resume(&a_resumer);
+                }
+                Err(ErreurApi::Contexte(_)) if a_resumer.len() > 4 => {
+                    // Toujours trop long : on ne garde que la moitié la plus récente.
+                    let moitie = a_resumer.len() / 2;
+                    let debut = (moitie..a_resumer.len())
+                        .find(|&i| a_resumer[i].get("role").and_then(Value::as_str) == Some("user"))
+                        .unwrap_or(moitie);
+                    a_resumer.drain(..debut);
+                }
+                Err(e) => return Err(e.message()),
+            }
+        };
+
+        let mut texte = format!("[Résumé automatique de la conversation jusqu'ici. Les échanges d'origine ont été retirés pour libérer de la mémoire.]\n\n{}", resume.trim());
+        if archive_ok {
+            texte.push_str(&format!("\n\n[L'historique complet est dans le fichier {} : le lire avec Read si un détail manque.]", archive.display()));
+        }
+        if en_cours {
+            texte.push_str("\n\n[Reprenez le travail là où il en était, sans redemander ce qui est déjà dit ci-dessus.]");
+        }
+        messages.clear();
+        messages.push(json!({"role": "user", "content": texte}));
+        self.dernier_usage = None;
+        self.session.sauver(messages);
+        f.emettre(Ev::Info(format!(
+            "Conversation résumée pour libérer de la mémoire.{}",
+            if archive_ok { format!(" L'historique complet est gardé dans {}", archive.display()) } else { String::new() }
+        )));
+        Ok(())
+    }
+
+    pub fn compacter_a_la_demande(&mut self, f: &mut dyn Facade) {
+        self.annule.store(false, Ordering::Relaxed);
+        let mut messages = std::mem::take(&mut self.messages);
+        let r = self.compacter(&mut messages, f, false);
+        self.messages = messages;
+        if let Err(e) = r {
+            f.emettre(Ev::Erreur(e));
+        } else {
+            f.emettre(Ev::Charge(self.messages.clone()));
+            f.emettre(Ev::Info("Conversation résumée : la mémoire est libérée. L'historique complet reste archivé, le modèle peut le relire.".to_string()));
+        }
+        f.emettre(Ev::FinTour);
+    }
+}
+
+#[cfg(test)]
+#[path = "essais_agent.rs"]
+mod essais;
