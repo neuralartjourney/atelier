@@ -145,13 +145,13 @@ pub fn enregistrer(tampon: &Buffer, chemin: &Path, curseur: Option<(u16, u16)>) 
     }
 
     if let Some(parent) = chemin.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Dossier de l'image impossible à créer : {e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| t!("Dossier de l'image impossible à créer : {e}", e = e))?;
     }
-    let fichier = std::fs::File::create(chemin).map_err(|e| format!("Fichier image impossible à créer : {e}"))?;
+    let fichier = std::fs::File::create(chemin).map_err(|e| t!("Fichier image impossible à créer : {e}", e = e))?;
     let mut encodeur = png::Encoder::new(std::io::BufWriter::new(fichier), image.largeur as u32, image.hauteur as u32);
     encodeur.set_color(png::ColorType::Rgb);
     encodeur.set_depth(png::BitDepth::Eight);
-    let mut ecrivain = encodeur.write_header().map_err(|e| format!("Écriture de l'image impossible : {e}"))?;
-    ecrivain.write_image_data(&image.points).map_err(|e| format!("Écriture de l'image impossible : {e}"))?;
+    let mut ecrivain = encodeur.write_header().map_err(|e| t!("Écriture de l'image impossible : {e}", e = e))?;
+    ecrivain.write_image_data(&image.points).map_err(|e| t!("Écriture de l'image impossible : {e}", e = e))?;
     Ok(())
 }

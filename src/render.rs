@@ -168,7 +168,7 @@ pub fn markdown(texte: &str, larg: usize) -> Vec<Line<'static>> {
             en_code = !en_code;
             if en_code {
                 let langue = rognee.trim_start_matches('`').trim();
-                let titre = if langue.is_empty() { "code".to_string() } else { langue.to_string() };
+                let titre = if langue.is_empty() { t!("code").to_string() } else { langue.to_string() };
                 lignes.push(Line::from(Span::styled(format!("  ┌ {titre}"), st(SOMBRE))));
             } else {
                 lignes.push(Line::from(Span::styled("  └", st(SOMBRE))));
@@ -265,7 +265,7 @@ pub fn diff(lignes: &[LigneDiff], larg: usize, max: usize, marge: &str) -> Vec<L
         ]));
     }
     if lignes.len() > max {
-        sortie.push(Line::from(Span::styled(format!("{marge}     … {} lignes de plus", lignes.len() - max), st(SOMBRE))));
+        sortie.push(Line::from(Span::styled(format!("{marge}     {}", t!("… {n} lignes de plus", n = lignes.len() - max)), st(SOMBRE))));
     }
     sortie
 }

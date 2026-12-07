@@ -29,24 +29,24 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Les commandes « / », avec leur explication.
 pub const COMMANDES: [(&str, &str); 18] = [
-    ("/aide", "les commandes et les touches"),
-    ("/nouveau", "repartir d'une conversation vide"),
-    ("/reprendre", "rouvrir une conversation passée"),
-    ("/compacter", "résumer la conversation pour libérer de la mémoire"),
-    ("/effort", "régler la réflexion : off, low, high ou xhigh"),
-    ("/mode", "changer ce que l'assistant peut faire sans demander"),
-    ("/contexte", "voir la mémoire utilisée"),
-    ("/annuler", "défaire la dernière modification de fichier"),
-    ("/memoire", "voir les fichiers de consignes lus au démarrage"),
-    ("/init", "faire écrire un fichier de consignes pour ce projet"),
-    ("/copier", "copier la dernière réponse"),
-    ("/etat", "voir si le modèle est prêt"),
-    ("/demarrer", "lancer le moteur du modèle"),
-    ("/arreter", "arrêter le moteur pour libérer la carte graphique"),
-    ("/dossier", "changer de dossier de travail"),
-    ("/permissions", "voir les règles d'accord en cours"),
-    ("/reflexion", "montrer ou cacher la réflexion du modèle"),
-    ("/quitter", "fermer l'appli"),
+    ("/aide", tn!("les commandes et les touches")),
+    ("/nouveau", tn!("repartir d'une conversation vide")),
+    ("/reprendre", tn!("rouvrir une conversation passée")),
+    ("/compacter", tn!("résumer la conversation pour libérer de la mémoire")),
+    ("/effort", tn!("régler la réflexion : off, low, high ou xhigh")),
+    ("/mode", tn!("changer ce que l'assistant peut faire sans demander")),
+    ("/contexte", tn!("voir la mémoire utilisée")),
+    ("/annuler", tn!("défaire la dernière modification de fichier")),
+    ("/memoire", tn!("voir les fichiers de consignes lus au démarrage")),
+    ("/init", tn!("faire écrire un fichier de consignes pour ce projet")),
+    ("/copier", tn!("copier la dernière réponse")),
+    ("/etat", tn!("voir si le modèle est prêt")),
+    ("/demarrer", tn!("lancer le moteur du modèle")),
+    ("/arreter", tn!("arrêter le moteur pour libérer la carte graphique")),
+    ("/dossier", tn!("changer de dossier de travail")),
+    ("/permissions", tn!("voir les règles d'accord en cours")),
+    ("/reflexion", tn!("montrer ou cacher la réflexion du modèle")),
+    ("/quitter", tn!("fermer l'appli")),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -131,12 +131,12 @@ fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>) {
             Cmd::Shell(commande) => {
                 agent.annule.store(false, Ordering::Relaxed);
                 let id = format!("direct-{}", agent.messages.len());
-                f.emettre(Ev::OutilDebut { id: id.clone(), resume: format!("Commande({})", tronquer(&commande, 90)) });
+                f.emettre(Ev::OutilDebut { id: id.clone(), resume: t!("Commande({c})", c = tronquer(&commande, 90)) });
                 let s = tools::lancer_commande(&agent.cfg, &commande, None, &agent.annule);
                 f.emettre(Ev::OutilFin { id, ok: !s.erreur, apercu: s.apercu.clone(), vue: Vue::Rien });
                 f.emettre(Ev::Info(tools::tronquer_milieu(&s.texte, 4000)));
                 agent.messages.push(serde_json::json!({"role": "user", "content":
-                    format!("[La personne a lancé elle-même cette commande : {commande}]\n[Sortie]\n{}", s.texte)}));
+                    format!("{}{}", t!("[La personne a lancé elle-même cette commande : {commande}]\n[Sortie]\n", commande = commande), s.texte)}));
                 agent.session.sauver(&agent.messages);
                 f.emettre(Ev::FinTour);
             }
@@ -148,9 +148,9 @@ fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>) {
             Cmd::Reprendre(fichier) => {
                 if agent.reprendre(&fichier) {
                     f.emettre(Ev::Charge(agent.messages.clone()));
-                    f.emettre(Ev::Info("Conversation reprise. Vous pouvez continuer.".to_string()));
+                    f.emettre(Ev::Info(t!("Conversation reprise. Vous pouvez continuer.").to_string()));
                 } else {
-                    f.emettre(Ev::Erreur("Cette conversation n'a pas pu être relue.".to_string()));
+                    f.emettre(Ev::Erreur(t!("Cette conversation n'a pas pu être relue.").to_string()));
                 }
             }
             Cmd::Effort(e) => agent.cfg.effort = e,
@@ -168,7 +168,7 @@ fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>) {
                 f.emettre(Ev::Efface);
             }
             Cmd::Annuler => match tools::annuler_derniere(&mut agent.etat) {
-                Ok(chemin) => f.emettre(Ev::Info(format!("Modification défaite : {} est revenu à son état d'avant.", chemin.display()))),
+                Ok(chemin) => f.emettre(Ev::Info(t!("Modification défaite : {chemin} est revenu à son état d'avant.", chemin = chemin.display()))),
                 Err(e) => f.emettre(Ev::Erreur(e)),
             },
             Cmd::Quitter => break,
@@ -423,7 +423,7 @@ impl App {
         let Some(m) = &mut self.moteur else {
             if let EtatMoteur::Attente { depuis } = &self.etat_moteur {
                 if depuis.elapsed() > Duration::from_secs(DELAI_MOTEUR_S) {
-                    self.etat_moteur = EtatMoteur::Impossible("Le moteur lancé ailleurs n'est pas prêt après dix minutes.".to_string());
+                    self.etat_moteur = EtatMoteur::Impossible(t!("Le moteur lancé ailleurs n'est pas prêt après dix minutes.").to_string());
                     self.rendre_la_file();
                 }
             }
@@ -432,11 +432,11 @@ impl App {
         if let Some(code) = m.termine() {
             let fin = m.fin_du_journal(6);
             self.moteur = None;
-            self.etat_moteur = EtatMoteur::Impossible(format!("Le moteur s'est arrêté (code {code}). /demarrer pour le relancer."));
-            self.ajouter(Bloc::Erreur(format!("Le moteur du modèle s'est arrêté (code {code}).\n{fin}")));
+            self.etat_moteur = EtatMoteur::Impossible(t!("Le moteur s'est arrêté (code {code}). /demarrer pour le relancer.", code = code));
+            self.ajouter(Bloc::Erreur(t!("Le moteur du modèle s'est arrêté (code {code}).\n{fin}", code = code, fin = fin)));
             self.rendre_la_file();
         } else if matches!(&self.etat_moteur, EtatMoteur::Demarrage { depuis, .. } if depuis.elapsed() > Duration::from_secs(DELAI_MOTEUR_S)) {
-            self.etat_moteur = EtatMoteur::Impossible("Le moteur n'est pas prêt après dix minutes. /arreter puis /demarrer pour réessayer.".to_string());
+            self.etat_moteur = EtatMoteur::Impossible(t!("Le moteur n'est pas prêt après dix minutes. /arreter puis /demarrer pour réessayer.").to_string());
             self.rendre_la_file();
         }
     }
@@ -497,12 +497,12 @@ impl App {
 
     fn evenement(&mut self, ev: Ev) {
         match ev {
-            Ev::Attente => self.activite = "En attente du modèle".to_string(),
+            Ev::Attente => self.activite = t!("En attente du modèle").to_string(),
             Ev::Lecture { fait, total } => {
-                self.activite = format!("Lecture de la conversation {} %", (fait * 100 / total.max(1)).min(100));
+                self.activite = t!("Lecture de la conversation {n} %", n = (fait * 100 / total.max(1)).min(100));
             }
             Ev::Reflexion(t) => {
-                self.activite = "Réflexion".to_string();
+                self.activite = t!("Réflexion").to_string();
                 match self.blocs.last_mut() {
                     Some(Entree { bloc: Bloc::Reflexion { texte, secondes: None, .. }, cache }) => {
                         texte.push_str(&t);
@@ -512,7 +512,7 @@ impl App {
                 }
             }
             Ev::Texte(t) => {
-                self.activite = "Rédaction".to_string();
+                self.activite = t!("Rédaction").to_string();
                 self.finir_reflexion();
                 match self.blocs.last_mut() {
                     Some(Entree { bloc: Bloc::Texte(texte), cache }) => {
@@ -524,7 +524,7 @@ impl App {
             }
             Ev::OutilPrepare(nom) => {
                 self.finir_reflexion();
-                self.activite = format!("Prépare une action ({nom})");
+                self.activite = t!("Prépare une action ({nom})", nom = nom);
             }
             Ev::OutilDebut { id, resume } => {
                 self.finir_reflexion();
@@ -544,7 +544,7 @@ impl App {
                     }
                 }
             }
-            Ev::Activite(t) => self.activite = format!("Assistant secondaire : {t}"),
+            Ev::Activite(t) => self.activite = t!("Assistant secondaire : {t}", t = t),
             Ev::Usage { usage, vitesse } => {
                 self.usage = Some(usage);
                 if vitesse.is_some() {
@@ -592,7 +592,7 @@ impl App {
                 Some("user") => {
                     let t = session::texte_de(&m["content"]);
                     if t.starts_with("[Résumé automatique") {
-                        self.info("Début de conversation résumé (les échanges d'origine sont archivés).");
+                        self.info(t!("Début de conversation résumé (les échanges d'origine sont archivés)."));
                     } else if !t.starts_with("[Rappel automatique]") {
                         self.ajouter(Bloc::Personne(t));
                     }
@@ -627,7 +627,7 @@ impl App {
         self.ajouter(Bloc::Personne(texte.clone()));
         self.occupe = true;
         self.debut_tour = Instant::now();
-        self.activite = "En attente du modèle".to_string();
+        self.activite = t!("En attente du modèle").to_string();
         self.defilement = 0;
         self.annule.store(false, Ordering::Relaxed);
         let _ = self.tx_cmd.send(Cmd::Tour(texte));
@@ -655,7 +655,7 @@ impl App {
                     Some(r) => {
                         let _ = self.tx_cmd.send(Cmd::Reprendre(r.fichier.clone()));
                     }
-                    None => self.info("Ce numéro n'est pas dans la liste."),
+                    None => self.info(t!("Ce numéro n'est pas dans la liste.")),
                 }
                 return;
             }
@@ -671,14 +671,14 @@ impl App {
         if self.en_demarrage() && !self.pret() && !texte.starts_with('!') && !texte.starts_with('#') {
             // Le modèle se charge encore : la demande partira toute seule dès qu'il sera prêt.
             self.file.push_back(texte);
-            self.note = Some(("Votre demande partira dès que le modèle sera prêt".to_string(), Instant::now()));
+            self.note = Some((t!("Votre demande partira dès que le modèle sera prêt").to_string(), Instant::now()));
             return;
         }
         if let Some(c) = texte.strip_prefix('!') {
             let c = c.trim().to_string();
             if !c.is_empty() {
                 self.ajouter(Bloc::Personne(format!("!{c}")));
-                self.occuper("Commande en cours");
+                self.occuper(t!("Commande en cours"));
                 self.annule.store(false, Ordering::Relaxed);
                 let _ = self.tx_cmd.send(Cmd::Shell(c));
             }
@@ -699,19 +699,19 @@ impl App {
         let fichier = self.cfg.cwd.join("ATELIER.md");
         let ancien = std::fs::read_to_string(&fichier).unwrap_or_default();
         let nouveau = if ancien.trim().is_empty() {
-            format!("# Consignes du projet\n\n- {note}\n")
+            t!("# Consignes du projet\n\n- {note}\n", note = note)
         } else {
             format!("{}\n- {note}\n", ancien.trim_end())
         };
         match std::fs::write(&fichier, nouveau) {
-            Ok(()) => self.info(format!("Noté dans {} (lu au début de chaque nouvelle conversation).", fichier.display())),
-            Err(e) => self.ajouter(Bloc::Erreur(format!("Impossible d'écrire {} : {e}", fichier.display()))),
+            Ok(()) => self.info(t!("Noté dans {fichier} (lu au début de chaque nouvelle conversation).", fichier = fichier.display())),
+            Err(e) => self.ajouter(Bloc::Erreur(t!("Impossible d'écrire {fichier} : {e}", e = e, fichier = fichier.display()))),
         }
     }
 
     fn libre(&mut self) -> bool {
         if self.occupe {
-            self.info("Attendez la fin du travail en cours (ou Échap pour l'interrompre).");
+            self.info(t!("Attendez la fin du travail en cours (ou Échap pour l'interrompre)."));
         }
         !self.occupe
     }
@@ -728,7 +728,7 @@ impl App {
             }
             "/compacter" | "/compact" => {
                 if self.libre() {
-                    self.occuper("Résumé de la conversation");
+                    self.occuper(t!("Résumé de la conversation"));
                     self.annule.store(false, Ordering::Relaxed);
                     let _ = self.tx_cmd.send(Cmd::Compacter);
                 }
@@ -737,12 +737,12 @@ impl App {
                 Some(e) => {
                     self.cfg.effort = e.clone();
                     let _ = self.tx_cmd.send(Cmd::Effort(e.clone()));
-                    self.info(format!("Réflexion réglée sur « {e} »."));
+                    self.info(t!("Réflexion réglée sur « {e} ».", e = e));
                 }
-                None => self.info(format!(
-                    "Réflexion actuelle : « {} ». Choix possibles : {} (exemple : /effort xhigh).",
-                    self.cfg.effort,
-                    EFFORTS.join(", ")
+                None => self.info(t!(
+                    "Réflexion actuelle : « {effort} ». Choix possibles : {choix} (exemple : /effort xhigh).",
+                    effort = self.cfg.effort,
+                    choix = EFFORTS.join(", ")
                 )),
             },
             "/mode" => {
@@ -750,12 +750,12 @@ impl App {
                 match nouveau {
                     Some(m) => {
                         self.perms.lock().unwrap().mode = m;
-                        self.info(format!("Mode : {}.", m.nom()));
+                        self.info(t!("Mode : {mode}.", mode = m.nom()));
                     }
-                    None if reste.trim().eq_ignore_ascii_case("auto") => self.info(
-                        "Le mode « auto » n'existe pas dans Atelier. Modes possibles : normal, modifs, plan, sansquestion, tout.",
-                    ),
-                    None => self.info("Modes possibles : normal, modifs, plan, sansquestion, tout."),
+                    None if reste.trim().eq_ignore_ascii_case("auto") => self.info(t!(
+                        "Le mode « auto » n'existe pas dans Atelier. Modes possibles : normal, modifs, plan, sansquestion, tout."
+                    )),
+                    None => self.info(t!("Modes possibles : normal, modifs, plan, sansquestion, tout.")),
                 }
             }
             "/contexte" | "/context" | "/cout" | "/cost" => {
@@ -764,19 +764,25 @@ impl App {
                 match self.usage {
                     Some(u) => {
                         let total = u.prompt + u.reponse;
-                        let v = self.vitesse.map(|v| format!(" Vitesse : {v:.0} jetons par seconde.")).unwrap_or_default();
-                        self.info(format!(
-                            "Mémoire utilisée : {total} jetons sur {max} ({} %). Dernier envoi : {} jetons lus, dont {} déjà en mémoire ; {} écrits, dont {} de réflexion.{v}\nRésumé automatique à {seuil} jetons ({} %).",
-                            total * 100 / max.max(1),
-                            u.prompt,
-                            u.en_cache,
-                            u.reponse,
-                            u.reflexion,
-                            seuil * 100 / max.max(1)
+                        let v = self.vitesse.map(|v| t!(" Vitesse : {v} jetons par seconde.", v = format!("{v:.0}"))).unwrap_or_default();
+                        self.info(t!(
+                            "Mémoire utilisée : {total} jetons sur {max} ({part} %). Dernier envoi : {lus} jetons lus, dont {en_cache} déjà en mémoire ; {ecrits} écrits, dont {reflexion} de réflexion.{v}\nRésumé automatique à {seuil} jetons ({part_seuil} %).",
+                            total = total,
+                            max = max,
+                            part = total * 100 / max.max(1),
+                            lus = u.prompt,
+                            en_cache = u.en_cache,
+                            ecrits = u.reponse,
+                            reflexion = u.reflexion,
+                            v = v,
+                            seuil = seuil,
+                            part_seuil = seuil * 100 / max.max(1)
                         ));
                     }
-                    None => self.info(format!(
-                        "Rien d'envoyé pour l'instant. Mémoire du modèle : {max} jetons ; résumé automatique à {seuil} jetons."
+                    None => self.info(t!(
+                        "Rien d'envoyé pour l'instant. Mémoire du modèle : {max} jetons ; résumé automatique à {seuil} jetons.",
+                        max = max,
+                        seuil = seuil
                     )),
                 }
             }
@@ -788,15 +794,15 @@ impl App {
             "/memoire" | "/memory" => {
                 let liste = crate::agent::fichiers_memoire(&self.cfg);
                 if liste.is_empty() {
-                    self.info("Aucun fichier de consignes. Écrivez « # votre consigne » pour en créer un dans ce dossier, ou /init.");
+                    self.info(t!("Aucun fichier de consignes. Écrivez « # votre consigne » pour en créer un dans ce dossier, ou /init."));
                 } else {
                     let t: Vec<String> = liste.iter().map(|p| format!("- {}", p.display())).collect();
-                    self.info(format!("Consignes lues au début de chaque conversation :\n{}", t.join("\n")));
+                    self.info(t!("Consignes lues au début de chaque conversation :\n{liste}", liste = t.join("\n")));
                 }
             }
             "/init" => {
                 if self.libre() {
-                    self.envoyer("Explorez ce projet (fichiers principaux, façon de le construire et de le tester, conventions), puis écrivez un fichier ATELIER.md à la racine : court, factuel, avec les commandes utiles et les règles à suivre pour y travailler. S'il existe déjà, améliorez-le sans rien perdre.".to_string());
+                    self.envoyer(t!("Explorez ce projet (fichiers principaux, façon de le construire et de le tester, conventions), puis écrivez un fichier ATELIER.md à la racine : court, factuel, avec les commandes utiles et les règles à suivre pour y travailler. S'il existe déjà, améliorez-le sans rien perdre.").to_string());
                 }
             }
             "/copier" | "/copy" => self.copier(),
@@ -804,59 +810,59 @@ impl App {
                 let s = api::sante(&self.cfg.base_url, Duration::from_millis(1500));
                 self.appliquer_sante(s);
                 let t = match &self.sante {
-                    Some(s) if s.charge => format!(
-                        "Le modèle est prêt : {} ({} jetons de mémoire, images {}).",
-                        s.modele,
-                        s.max_context,
-                        if s.images { "oui" } else { "non" }
+                    Some(s) if s.charge => t!(
+                        "Le modèle est prêt : {modele} ({jetons} jetons de mémoire, images {images}).",
+                        jetons = s.max_context,
+                        images = if s.images { t!("oui") } else { t!("non") },
+                        modele = s.modele
                     ),
-                    Some(_) => "Le serveur répond mais le modèle n'est pas encore chargé.".to_string(),
-                    None => format!("Le moteur ne répond pas à {}. Tapez /demarrer pour le lancer.", self.cfg.base_url),
+                    Some(_) => t!("Le serveur répond mais le modèle n'est pas encore chargé.").to_string(),
+                    None => t!("Le moteur ne répond pas à {url}. Tapez /demarrer pour le lancer.", url = self.cfg.base_url),
                 };
                 let lancement = match &self.cfg.moteur_cmd {
-                    Some(c) if self.moteur.is_some() => format!("\nCe moteur a été lancé par Atelier et sera arrêté à sa fermeture ({}).", c[0]),
-                    Some(c) => format!("\nPour le lancer, Atelier utilise : {}", c.join(" ")),
-                    None => "\nAtelier ne sait pas lancer le moteur ici (réglage de Strata introuvable).".to_string(),
+                    Some(c) if self.moteur.is_some() => t!("\nCe moteur a été lancé par Atelier et sera arrêté à sa fermeture ({commande}).", commande = c[0]),
+                    Some(c) => t!("\nPour le lancer, Atelier utilise : {commande}", commande = c.join(" ")),
+                    None => t!("\nAtelier ne sait pas lancer le moteur ici (réglage de Strata introuvable).").to_string(),
                 };
                 self.info(format!("{t}{lancement}"));
             }
             "/demarrer" | "/start" => {
                 if self.pret() {
-                    self.info("Le modèle est déjà prêt.");
+                    self.info(t!("Le modèle est déjà prêt."));
                 } else if self.en_demarrage() {
-                    self.info("Le moteur est déjà en train de démarrer.");
+                    self.info(t!("Le moteur est déjà en train de démarrer."));
                 } else {
-                    self.info("Lancement du moteur. Le chargement du modèle prend une à trois minutes et l'ordinateur peut ralentir pendant ce temps.");
+                    self.info(t!("Lancement du moteur. Le chargement du modèle prend une à trois minutes et l'ordinateur peut ralentir pendant ce temps."));
                     self.lancer_moteur();
                 }
             }
             "/arreter" | "/stop" => {
                 if self.occupe {
-                    self.info("Attendez la fin du travail en cours (ou Échap pour l'interrompre).");
+                    self.info(t!("Attendez la fin du travail en cours (ou Échap pour l'interrompre)."));
                 } else if let Some(mut m) = self.moteur.take() {
                     // L'arrêt peut prendre quelques secondes : il se fait à part pour ne pas figer l'écran.
                     std::thread::spawn(move || m.arreter());
                     self.etat_moteur = EtatMoteur::Rien;
                     self.sante = None;
                     self.rendre_la_file();
-                    self.info("Arrêt du moteur : la carte graphique se libère. /demarrer pour le relancer.");
+                    self.info(t!("Arrêt du moteur : la carte graphique se libère. /demarrer pour le relancer."));
                 } else if self.sante.is_some() {
-                    self.info("Ce moteur n'a pas été lancé par Atelier (il vient de Strata) : Atelier ne l'arrête pas. Fermez la fenêtre de Strata pour l'arrêter.");
+                    self.info(t!("Ce moteur n'a pas été lancé par Atelier (il vient de Strata) : Atelier ne l'arrête pas. Fermez la fenêtre de Strata pour l'arrêter."));
                 } else {
-                    self.info("Aucun moteur ne tourne.");
+                    self.info(t!("Aucun moteur ne tourne."));
                 }
             }
             "/dossier" | "/cd" => {
                 if reste.is_empty() {
-                    self.info(format!("Dossier de travail : {}", self.cfg.cwd.display()));
+                    self.info(t!("Dossier de travail : {dossier}", dossier = self.cfg.cwd.display()));
                 } else if self.libre() {
                     let d = tools::resoudre(&self.cfg, reste);
                     if d.is_dir() {
                         self.cfg.cwd = d.clone();
                         let _ = self.tx_cmd.send(Cmd::Dossier(d.clone()));
-                        self.note = Some((format!("Dossier de travail : {}", d.display()), Instant::now()));
+                        self.note = Some((t!("Dossier de travail : {dossier}", dossier = d.display()), Instant::now()));
                     } else {
-                        self.info(format!("Dossier introuvable : {}", d.display()));
+                        self.info(t!("Dossier introuvable : {dossier}", dossier = d.display()));
                     }
                 }
             }
@@ -865,17 +871,17 @@ impl App {
                     let p = self.perms.lock().unwrap();
                     let liste = |l: &Vec<crate::permissions::Regle>| {
                         if l.is_empty() {
-                            "aucune".to_string()
+                            t!("aucune").to_string()
                         } else {
                             l.iter().map(|r| r.texte()).collect::<Vec<_>>().join(", ")
                         }
                     };
-                    format!(
-                        "Mode : {}.\nToujours permis (réglages) : {}\nPermis pour cette session : {}\nInterdit : {}",
-                        p.mode.nom(),
-                        liste(&p.allow),
-                        liste(&p.session),
-                        liste(&p.deny)
+                    t!(
+                        "Mode : {mode}.\nToujours permis (réglages) : {permis}\nPermis pour cette session : {session}\nInterdit : {interdit}",
+                        mode = p.mode.nom(),
+                        permis = liste(&p.allow),
+                        session = liste(&p.session),
+                        interdit = liste(&p.deny)
                     )
                 };
                 self.info(t);
@@ -885,20 +891,28 @@ impl App {
                 if self.libre() {
                     let liste: Vec<session::Resume> = session::lister(&self.cfg.cwd).into_iter().take(12).collect();
                     if liste.is_empty() {
-                        self.info("Aucune conversation enregistrée pour ce dossier.");
+                        self.info(t!("Aucune conversation enregistrée pour ce dossier."));
                     } else {
                         let lignes: Vec<String> = liste
                             .iter()
                             .enumerate()
-                            .map(|(i, r)| format!("{:>2}. {} — {} ({} messages)", i + 1, session::age(r.quand), r.titre, r.messages))
+                            .map(|(i, r)| {
+                                t!(
+                                    "{numero}. {age} — {titre} ({messages} messages)",
+                                    numero = format!("{:>2}", i + 1),
+                                    age = session::age(r.quand),
+                                    messages = r.messages,
+                                    titre = r.titre
+                                )
+                            })
                             .collect();
-                        self.info(format!("Conversations de ce dossier. Tapez un numéro puis Entrée :\n{}", lignes.join("\n")));
+                        self.info(t!("Conversations de ce dossier. Tapez un numéro puis Entrée :\n{liste}", liste = lignes.join("\n")));
                         self.reprise = Some(liste);
                     }
                 }
             }
             "/quitter" | "/exit" | "/quit" | "/q" => self.quitter = true,
-            _ => self.info(format!("Commande inconnue : {nom}. Tapez /aide pour la liste.")),
+            _ => self.info(t!("Commande inconnue : {nom}. Tapez /aide pour la liste.", nom = nom)),
         }
     }
 
@@ -910,13 +924,14 @@ impl App {
     }
 
     fn aide(&mut self) {
-        let mut t = String::from("Commandes\n");
+        let mut t = String::from(t!("Commandes\n"));
         for (c, d) in COMMANDES {
+            let d = crate::langue::tr(d);
             t.push_str(&format!("  {c:<13} {d}\n"));
         }
-        t.push_str(
-            "\nTouches\n  Entrée        envoyer\n  Alt+Entrée    aller à la ligne (ou Ctrl+J)\n  Échap         interrompre le travail en cours\n  Maj+Tab       changer de mode d'accord\n  Ctrl+O        montrer ou cacher la réflexion\n  Page préc./suiv., molette   remonter dans la conversation\n  Ctrl+C deux fois            quitter\n\nRaccourcis de saisie\n  !commande     lancer vous-même une commande\n  # consigne    la noter pour les prochaines conversations\n  un chemin d'image dans le message la montre au modèle\n  Maj + glisser pour sélectionner du texte à la souris",
-        );
+        t.push_str(t!(
+            "\nTouches\n  Entrée        envoyer\n  Alt+Entrée    aller à la ligne (ou Ctrl+J)\n  Échap         interrompre le travail en cours\n  Maj+Tab       changer de mode d'accord\n  Ctrl+O        montrer ou cacher la réflexion\n  Page préc./suiv., molette   remonter dans la conversation\n  Ctrl+C deux fois            quitter\n\nRaccourcis de saisie\n  !commande     lancer vous-même une commande\n  # consigne    la noter pour les prochaines conversations\n  un chemin d'image dans le message la montre au modèle\n  Maj + glisser pour sélectionner du texte à la souris"
+        ));
         self.info(t);
     }
 
@@ -926,7 +941,7 @@ impl App {
             _ => None,
         });
         let Some(texte) = dernier else {
-            self.info("Aucune réponse à copier.");
+            self.info(t!("Aucune réponse à copier."));
             return;
         };
         let fichier = std::env::temp_dir().join("atelier-copie.txt");
@@ -940,7 +955,7 @@ impl App {
                 .map(|s| s.success())
                 .unwrap_or(false);
         let _ = std::fs::remove_file(&fichier);
-        self.info(if ok { "Dernière réponse copiée." } else { "La copie n'a pas marché." });
+        self.info(if ok { t!("Dernière réponse copiée.") } else { t!("La copie n'a pas marché.") });
     }
 
     fn repondre_accord(&mut self, d: Decision) {
@@ -953,7 +968,7 @@ impl App {
         self.annule.store(true, Ordering::Relaxed);
         self.file.clear();
         self.repondre_accord(Decision::Non);
-        self.activite = "Interruption".to_string();
+        self.activite = t!("Interruption").to_string();
     }
 
     fn menu(&self) -> Vec<(&'static str, &'static str)> {
@@ -962,7 +977,7 @@ impl App {
             return Vec::new();
         }
         let t = t.to_lowercase();
-        COMMANDES.iter().filter(|(c, _)| c.starts_with(&t)).copied().collect()
+        COMMANDES.iter().filter(|(c, _)| c.starts_with(&t)).map(|(c, d)| (*c, crate::langue::tr(*d))).collect()
     }
 
     fn touche_accord(&mut self, k: KeyEvent) {
@@ -1012,7 +1027,7 @@ impl App {
                 self.quitter = true;
             } else {
                 self.dernier_ctrl_c = Some(Instant::now());
-                self.note = Some(("Ctrl+C encore une fois pour quitter".to_string(), Instant::now()));
+                self.note = Some((t!("Ctrl+C encore une fois pour quitter").to_string(), Instant::now()));
             }
             return;
         }
@@ -1028,7 +1043,7 @@ impl App {
                 if self.occupe {
                     self.interrompre();
                 } else if self.reprise.take().is_some() {
-                    self.info("Reprise abandonnée.");
+                    self.info(t!("Reprise abandonnée."));
                 }
             }
             KeyCode::BackTab => {
@@ -1134,37 +1149,37 @@ impl App {
     /// Remplit l'écran d'une conversation d'exemple (option --demo et essais) : rien n'est envoyé au modèle.
     pub fn remplir_demo(&mut self) {
         let app = self;
-        app.appliquer_sante(Some(Sante { modele: "essai".into(), max_context: 131_072, charge: true, images: true }));
-        app.ajouter(Bloc::Personne("Corrige le calcul du total dans panier.rs".into()));
+        app.appliquer_sante(Some(Sante { modele: t!("essai").into(), max_context: 131_072, charge: true, images: true }));
+        app.ajouter(Bloc::Personne(t!("Corrige le calcul du total dans panier.rs").into()));
         app.occupe = true;
-        app.evenement(Ev::Reflexion("Je dois d'abord lire le fichier pour voir comment le total est calculé.".into()));
-        app.evenement(Ev::Texte("Je regarde le fichier.".into()));
-        app.evenement(Ev::OutilDebut { id: "a".into(), resume: "Lire(src/panier.rs)".into() });
-        app.evenement(Ev::OutilFin { id: "a".into(), ok: true, apercu: "48 lignes".into(), vue: Vue::Rien });
-        app.evenement(Ev::OutilDebut { id: "b".into(), resume: "Modifier(src/panier.rs)".into() });
+        app.evenement(Ev::Reflexion(t!("Je dois d'abord lire le fichier pour voir comment le total est calculé.").into()));
+        app.evenement(Ev::Texte(t!("Je regarde le fichier.").into()));
+        app.evenement(Ev::OutilDebut { id: "a".into(), resume: t!("Lire(src/panier.rs)").into() });
+        app.evenement(Ev::OutilFin { id: "a".into(), ok: true, apercu: t!("48 lignes").into(), vue: Vue::Rien });
+        app.evenement(Ev::OutilDebut { id: "b".into(), resume: t!("Modifier(src/panier.rs)").into() });
         let vue = tools::faire_diff("fn total(p: &[f64]) -> f64 {\n    p.iter().sum::<f64>() * 1.2\n}\n", "fn total(p: &[f64]) -> f64 {\n    let brut: f64 = p.iter().sum();\n    brut * TVA\n}\n");
-        app.evenement(Ev::OutilFin { id: "b".into(), ok: true, apercu: "modifié, +2 −1 lignes".into(), vue });
-        app.evenement(Ev::OutilDebut { id: "c".into(), resume: "Étapes du travail".into() });
+        app.evenement(Ev::OutilFin { id: "b".into(), ok: true, apercu: t!("modifié, +2 −1 lignes").into(), vue });
+        app.evenement(Ev::OutilDebut { id: "c".into(), resume: t!("Étapes du travail").into() });
         app.evenement(Ev::OutilFin {
             id: "c".into(),
             ok: true,
-            apercu: "1 sur 3 faite".into(),
+            apercu: t!("1 sur 3 faite").into(),
             vue: Vue::Taches(vec![
-                tools::Tache { texte: "Lire le calcul".into(), etat: "completed".into() },
-                tools::Tache { texte: "Corriger la TVA".into(), etat: "in_progress".into() },
-                tools::Tache { texte: "Lancer les tests".into(), etat: "pending".into() },
+                tools::Tache { texte: t!("Lire le calcul").into(), etat: "completed".into() },
+                tools::Tache { texte: t!("Corriger la TVA").into(), etat: "in_progress".into() },
+                tools::Tache { texte: t!("Lancer les tests").into(), etat: "pending".into() },
             ]),
         });
-        app.evenement(Ev::Texte("## Résultat\n\nLe total utilisait un **taux écrit en dur**. Il passe par `TVA` :\n\n- lecture de `src/panier.rs:12`\n- correction du calcul\n\n```rust\nbrut * TVA\n```\n".into()));
+        app.evenement(Ev::Texte(t!("## Résultat\n\nLe total utilisait un **taux écrit en dur**. Il passe par `TVA` :\n\n- lecture de `src/panier.rs:12`\n- correction du calcul\n\n```rust\nbrut * TVA\n```\n").into()));
         app.evenement(Ev::Usage { usage: Usage { prompt: 24_000, reponse: 900, en_cache: 23_000, reflexion: 300 }, vitesse: Some(98.0) });
-        app.activite = "Commande(cargo test)".into();
+        app.activite = t!("Commande(cargo test)").into();
         let (tx, _rx) = mpsc::channel();
         app.recevoir(Msg::Demande(
             Demande {
-                resume: "Commande(cargo test)".into(),
-                detail: "cargo test --all\n\nLance les tests du projet".into(),
+                resume: t!("Commande(cargo test)").into(),
+                detail: t!("cargo test --all\n\nLance les tests du projet").into(),
                 vue: Vue::Rien,
-                toujours: Some("Oui, et ne plus demander pour les commandes « cargo test … » pendant la session".into()),
+                toujours: Some(t!("Oui, et ne plus demander pour les commandes « cargo test … » pendant la session").into()),
             },
             tx,
         ));
@@ -1187,7 +1202,7 @@ impl App {
             Some(r) => {
                 let _ = self.tx_cmd.send(Cmd::Reprendre(r.fichier.clone()));
             }
-            None => self.info("Aucune conversation à reprendre dans ce dossier : c'en est une nouvelle."),
+            None => self.info(t!("Aucune conversation à reprendre dans ce dossier : c'en est une nouvelle.")),
         }
     }
 
@@ -1197,7 +1212,7 @@ impl App {
         if fichier.is_file() {
             let _ = self.tx_cmd.send(Cmd::Reprendre(fichier));
         } else {
-            self.info(format!("Conversation introuvable : {nom}. Tapez /reprendre pour voir la liste."));
+            self.info(t!("Conversation introuvable : {nom}. Tapez /reprendre pour voir la liste.", nom = nom));
         }
     }
 
