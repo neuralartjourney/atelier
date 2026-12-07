@@ -92,6 +92,8 @@ pub struct Config {
     pub system_append: Option<String>,
     pub outils_permis: Option<Vec<String>>,
     pub outils_interdits: Vec<String>,
+    /// Langue de l'interface demandée dans les réglages (« language »), s'il y en a une.
+    pub langue: Option<String>,
 }
 
 pub fn dossier_utilisateur() -> PathBuf {
@@ -172,6 +174,7 @@ impl Config {
             system_append: None,
             outils_permis: None,
             outils_interdits: Vec::new(),
+            langue: None,
         }
     }
 
@@ -271,6 +274,9 @@ impl Config {
         }
         if let Some(n) = v.get("autocompact_pct").and_then(Value::as_f64).filter(|n| *n > 0.0 && *n <= 100.0) {
             self.compact_pct = Some(n);
+        }
+        if let Some(l) = v.get("language").and_then(Value::as_str).filter(|l| !l.trim().is_empty()) {
+            self.langue = Some(l.trim().to_string());
         }
         if let Some(m) = v.get("mode").and_then(Value::as_str).and_then(Mode::depuis) {
             self.mode = m;

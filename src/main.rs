@@ -1,5 +1,8 @@
 //! Atelier : un assistant de code local, en terminal, branché sur un modèle servi par Strata.
 
+#[macro_use]
+mod langue;
+
 mod agent;
 mod api;
 mod config;
@@ -100,6 +103,10 @@ struct Options {
     /// Longueur maximale d'une réponse, en jetons
     #[arg(long = "max-tokens", value_name = "N")]
     jetons: Option<u64>,
+
+    /// Langue de l'interface : fr, en… (par défaut celle de Windows)
+    #[arg(long = "lang", alias = "langue", value_name = "CODE")]
+    langue: Option<String>,
 
     /// Ne pas lancer le moteur du modèle : se brancher seulement sur un moteur déjà lancé
     #[arg(long = "no-engine")]
@@ -428,6 +435,8 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // La langue est choisie avant tout message ; le réglage « language » la précise une fois les réglages lus.
+    langue::choisir_au_demarrage(o.langue.as_deref(), None);
     let cfg = match reglages(&o) {
         Ok(c) => c,
         Err(e) => {
@@ -435,6 +444,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    langue::choisir_au_demarrage(o.langue.as_deref(), cfg.langue.as_deref());
     let demande = o.demande.join(" ");
     let sortie_terminal = std::io::stdout().is_terminal();
     let code = if let Some(chemin) = &o.image {

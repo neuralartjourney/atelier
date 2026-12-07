@@ -104,7 +104,7 @@ fn dossier_essai(nom: &str) -> PathBuf {
 }
 
 fn lancer(adresse: &str, dossier: &PathBuf, options: &[&str], demande: &str) -> (i32, String, String) {
-    let sortie = Command::new(env!("CARGO_BIN_EXE_atelier"))
+    let sortie = Command::new(env!("CARGO_BIN_EXE_atelier")).env("ATELIER_LANG", "fr")
         .args(["--print", "--base-url", adresse, "--cwd"])
         .arg(dossier)
         .args(["--config", "fichier-absent.json", "--no-engine"])
@@ -237,7 +237,7 @@ fn serveur_absent_donne_une_erreur_claire() {
 fn image_de_controle() {
     let dossier = dossier_essai("image");
     let image = dossier.join("ecran.png");
-    let etat = Command::new(env!("CARGO_BIN_EXE_atelier"))
+    let etat = Command::new(env!("CARGO_BIN_EXE_atelier")).env("ATELIER_LANG", "fr")
         .args(["--base-url", "http://127.0.0.1:9", "--cwd"])
         .arg(&dossier)
         .arg("--screenshot")
@@ -291,6 +291,7 @@ fn reglages_faux_moteur(nom: &str, port: u16, lenteur: u32, occupants: &[&str]) 
 
 fn commande_autonome(port: u16, dossier: &PathBuf, donnees: &PathBuf) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_atelier"));
+    c.env("ATELIER_LANG", "fr");
     c.args(["--print", "--base-url", &format!("http://127.0.0.1:{port}"), "--cwd"])
         .arg(dossier)
         .args(["--config", "fichier-absent.json", "Bonjour"])
@@ -366,7 +367,7 @@ fn la_fenetre_envoie_la_demande_et_se_photographie() {
     let dossier = dossier_essai("fenetre");
     let (adresse, recues) = faux_serveur(Arc::new(|_, _| reponse("Bonjour, je suis **prêt**.\n\n- un\n- deux")));
     let image = dossier.join("fenetre.png");
-    let etat = Command::new(env!("CARGO_BIN_EXE_atelier"))
+    let etat = Command::new(env!("CARGO_BIN_EXE_atelier")).env("ATELIER_LANG", "fr")
         .args(["--no-engine", "--base-url", &adresse, "--cwd"])
         .arg(&dossier)
         .args(["--config", "fichier-absent.json", "--screenshot"])
