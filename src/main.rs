@@ -6,6 +6,7 @@ mod langue;
 mod agent;
 mod api;
 mod config;
+mod ecran;
 mod console;
 mod moteur;
 mod permissions;
@@ -104,6 +105,10 @@ struct Options {
     #[arg(long = "max-tokens", value_name = "N")]
     jetons: Option<u64>,
 
+    /// Laisser le modèle voir et piloter l'écran, avec votre accord à chaque geste (dans la fenêtre seulement)
+    #[arg(long = "screen", alias = "ecran")]
+    ecran: bool,
+
     /// Langue de l'interface : fr, en… (par défaut celle de Windows)
     #[arg(long = "lang", alias = "langue", value_name = "CODE")]
     langue: Option<String>,
@@ -174,6 +179,9 @@ fn reglages(o: &Options) -> Result<Config, String> {
     if o.sans_moteur || o.demo {
         c.moteur_auto = false;
     }
+    // L'écran ne se pilote que depuis la fenêtre : c'est là qu'Atelier sait reconnaître et protéger sa propre fenêtre.
+    let sans_fenetre = o.imprimer || o.terminal || o.image.is_some() || (!std::io::stdout().is_terminal() && !o.demande.join(" ").trim().is_empty());
+    c.ecran = (c.ecran || o.ecran) && !sans_fenetre;
     if let Some(n) = o.tours {
         c.max_turns = n.max(1);
     }

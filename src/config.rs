@@ -92,6 +92,8 @@ pub struct Config {
     pub system_append: Option<String>,
     pub outils_permis: Option<Vec<String>>,
     pub outils_interdits: Vec<String>,
+    /// Le modèle peut voir et piloter l'écran (réglage « screen_control » ; dans la fenêtre seulement).
+    pub ecran: bool,
     /// Langue de l'interface demandée dans les réglages (« language »), s'il y en a une.
     pub langue: Option<String>,
 }
@@ -193,6 +195,7 @@ impl Config {
             outils_permis: None,
             outils_interdits: Vec::new(),
             langue: None,
+            ecran: false,
         }
     }
 
@@ -292,6 +295,9 @@ impl Config {
         }
         if let Some(n) = v.get("autocompact_pct").and_then(Value::as_f64).filter(|n| *n > 0.0 && *n <= 100.0) {
             self.compact_pct = Some(n);
+        }
+        if let Some(b) = v.get("screen_control").and_then(Value::as_bool) {
+            self.ecran = b;
         }
         if let Some(l) = v.get("language").and_then(Value::as_str).filter(|l| !l.trim().is_empty()) {
             self.langue = Some(l.trim().to_string());

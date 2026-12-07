@@ -138,6 +138,8 @@ impl Permissions {
             "Shell" => s("command"),
             "WebFetch" => tools::domaine(&s("url")),
             "Read" | "Write" | "Edit" => tools::resoudre(cfg, &s("file_path")).to_string_lossy().to_string(),
+            // Un clic ou une frappe vise un programme : c'est lui que les règles nomment.
+            "Click" | "Type" => crate::ecran::programme_vise(outil, args),
             _ => String::new(),
         }
     }
@@ -171,7 +173,7 @@ impl Permissions {
             _ => {}
         }
         let lecture = outil == "Shell" && commande_de_lecture(&cible);
-        if self.mode == Mode::Plan && !lecture && outil != "WebFetch" {
+        if self.mode == Mode::Plan && !lecture && outil != "WebFetch" && outil != "Screenshot" {
             return Verdict::Refuse(
                 t!("Mode plan : seules les lectures sont permises. Présentez votre plan à la personne, elle changera de mode pour l'exécuter.")
                     .to_string(),
@@ -220,6 +222,31 @@ impl Permissions {
                     )),
                 }
             }
+            "Screenshot" => {
+                if self.permis_par_regle(outil, &cible) {
+                    return Verdict::Autorise;
+                }
+                Verdict::Demander {
+                    toujours: Some((
+                        t!("Oui, et ne plus demander pour les captures d'écran pendant la session").to_string(),
+                        Toujours::Regle(Regle { outil: "Screenshot".to_string(), motif: None }),
+                    )),
+                }
+            }
+            "Click" | "Type" => {
+                // Les deux gestes partagent une même règle, « Screen(programme) » : autoriser une fenêtre, c'est
+                // autoriser d'y cliquer et d'y taper.
+                if !cible.is_empty() && self.permis_par_regle("Screen", &cible) {
+                    return Verdict::Autorise;
+                }
+                let toujours = (!cible.is_empty()).then(|| {
+                    (
+                        t!("Oui, et ne plus demander pour le programme {programme} pendant la session", programme = cible),
+                        Toujours::Regle(Regle { outil: "Screen".to_string(), motif: Some(cible.clone()) }),
+                    )
+                });
+                Verdict::Demander { toujours }
+            }
             _ => Verdict::Demander { toujours: None },
         }
     }
@@ -252,6 +279,28 @@ mod essais {
         assert!(!commande_de_lecture("git push"));
         assert_eq!(prefixe_commande("cargo build --release").as_deref(), Some("cargo build"));
         assert_eq!(prefixe_commande("dir | sort"), None);
+    }
+
+    #[test]
+    fn gestes_a_l_ecran() {
+        let mut cfg = Config::defaut(std::path::PathBuf::from("C:\\projet"));
+        let clic = serde_json::json!({"x": 10, "y": 10});
+        // En mode normal, photographier, cliquer et taper demandent l'accord.
+        let p = Permissions::nouvelles(&cfg);
+        assert!(matches!(p.decider(&cfg, "Screenshot", &serde_json::json!({})), Verdict::Demander { toujours: Some(_) }));
+        assert!(matches!(p.decider(&cfg, "Click", &clic), Verdict::Demander { .. }));
+        assert!(matches!(p.decider(&cfg, "Type", &serde_json::json!({"text": "a"})), Verdict::Demander { .. }));
+        // En mode plan, on peut demander à voir l'écran, mais aucun geste n'est permis.
+        cfg.mode = Mode::Plan;
+        let p = Permissions::nouvelles(&cfg);
+        assert!(matches!(p.decider(&cfg, "Screenshot", &serde_json::json!({})), Verdict::Demander { .. }));
+        assert!(matches!(p.decider(&cfg, "Click", &clic), Verdict::Refuse(_)));
+        assert!(matches!(p.decider(&cfg, "Type", &serde_json::json!({"text": "a"})), Verdict::Refuse(_)));
+        // Une règle « Screen(programme) » s'écrit et se relit.
+        let regle = Regle::lire("Screen(notepad.exe)").unwrap();
+        assert_eq!(regle.texte(), "Screen(notepad.exe)");
+        assert!(regle.couvre("Screen", "Notepad.exe"));
+        assert!(!regle.couvre("Screen", "cmd.exe"));
     }
 
     #[test]

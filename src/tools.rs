@@ -85,6 +85,8 @@ pub struct EtatOutils {
     pub lus: HashMap<String, Option<SystemTime>>,
     pub sauvegardes: Vec<Sauvegarde>,
     pub taches: Vec<Tache>,
+    /// La dernière capture d'écran (PNG), à montrer au modèle après les résultats des outils.
+    pub image_en_attente: Option<Vec<u8>>,
 }
 
 pub fn cle(chemin: &Path) -> String {
@@ -167,7 +169,7 @@ pub fn tronquer_milieu(texte: &str, max: usize) -> String {
 
 // ------------------------------------------------------------------------------------------ définitions
 
-pub fn definitions(avec_assistant: bool) -> Vec<Value> {
+pub fn definitions(avec_assistant: bool, ecran: bool) -> Vec<Value> {
     let mut d = vec![
         outil("Read", tm!("Lit un fichier texte. Renvoie les lignes numérotées. Par défaut les 2000 premières lignes ; pour un grand fichier, utiliser offset et limit. À faire avant toute modification d'un fichier."),
             json!({"file_path": {"type": "string", "description": tm!("Chemin du fichier (absolu, ou relatif au dossier de travail).")},
@@ -220,6 +222,21 @@ pub fn definitions(avec_assistant: bool) -> Vec<Value> {
                    "prompt": {"type": "string", "description": tm!("La consigne complète, avec tout le contexte utile.")}}),
             &["description", "prompt"]));
     }
+    if ecran {
+        d.push(outil("Screenshot", tm!("Photographie l'écran de l'ordinateur et vous montre l'image, avec la liste des fenêtres visibles et leur rectangle. À faire avant tout Click, et après chaque geste pour voir le résultat. Sans window, tout l'écran principal ; avec window, cette fenêtre seulement (image plus nette). La personne doit donner son accord."),
+            json!({"window": {"type": "string", "description": tm!("Une partie du titre de la fenêtre à photographier, ou le nom de son programme (facultatif).")}}),
+            &[]));
+        d.push(outil("Click", tm!("Clique à un point de la dernière image reçue de Screenshot. La fenêtre cliquée passe devant et recevra ce que Type tapera ensuite. Vous ne pouvez pas cliquer dans la fenêtre d'Atelier. La personne doit donner son accord."),
+            json!({"x": {"type": "integer", "description": tm!("Abscisse du point dans la dernière image, 0 à gauche.")},
+                   "y": {"type": "integer", "description": tm!("Ordonnée du point dans la dernière image, 0 en haut.")},
+                   "button": {"type": "string", "enum": ["left", "right"], "description": tm!("Bouton de la souris (left par défaut).")},
+                   "double": {"type": "boolean", "description": tm!("Double clic (faux par défaut).")}}),
+            &["x", "y"]));
+        d.push(outil("Type", tm!("Tape au clavier dans la fenêtre du dernier Click. text : le texte à écrire. keys : des touches ou des combinaisons séparées par des espaces, par exemple enter, tab, esc, ctrl+s, alt+f4. Donnez text, keys, ou les deux (le texte est tapé d'abord). La personne doit donner son accord."),
+            json!({"text": {"type": "string", "description": tm!("Le texte à taper.")},
+                   "keys": {"type": "string", "description": tm!("Les touches à presser ensuite, séparées par des espaces.")}}),
+            &[]));
+    }
     d
 }
 
@@ -241,6 +258,12 @@ pub fn resume(cfg: &Config, nom: &str, args: &Value) -> String {
         "TodoWrite" => t!("Étapes du travail").to_string(),
         "WebFetch" => t!("Page web({adresse})", adresse = couper(chaine(args, "url").unwrap_or(""), 80)),
         "Agent" => t!("Assistant secondaire({tache})", tache = couper(chaine(args, "description").unwrap_or(""), 60)),
+        "Screenshot" => match chaine(args, "window") {
+            Some(f) => t!("Capture d'écran({fenetre})", fenetre = couper(f, 40)),
+            None => t!("Capture d'écran").to_string(),
+        },
+        "Click" => t!("Clic({x}, {y})", x = args.get("x").map(|v| v.to_string()).unwrap_or_default(), y = args.get("y").map(|v| v.to_string()).unwrap_or_default()),
+        "Type" => t!("Frappe({texte})", texte = couper(&[chaine(args, "text").unwrap_or(""), chaine(args, "keys").unwrap_or("")].join(" ").trim().replace('\n', " ⏎ "), 60)),
         autre => format!("{autre}(…)"),
     }
 }
@@ -963,6 +986,22 @@ pub fn executer(
         }
         "TodoWrite" => taches(etat, args),
         "WebFetch" => page_web(http, args),
+        "Screenshot" | "Click" | "Type" if !cfg.ecran => Sortie::echec(tm!("Le pilotage de l'écran n'est pas activé. La personne peut l'activer avec le réglage « screen_control » ou l'option --screen, dans la fenêtre d'Atelier.")),
+        "Screenshot" => match crate::ecran::photographier(chaine(args, "window")) {
+            Ok(capture) => {
+                etat.image_en_attente = Some(capture.png);
+                Sortie::ok(capture.texte, t!("image montrée au modèle"))
+            }
+            Err(e) => Sortie::echec(e),
+        },
+        "Click" => match crate::ecran::cliquer(args) {
+            Ok(texte) => Sortie::ok(texte, t!("clic fait")),
+            Err(e) => Sortie::echec(e),
+        },
+        "Type" => match crate::ecran::taper(args) {
+            Ok(texte) => Sortie::ok(texte, t!("frappe faite")),
+            Err(e) => Sortie::echec(e),
+        },
         autre => Sortie::echec(tm!(
             "L'outil « {autre} » n'existe pas. Outils disponibles : Read, Write, Edit, Glob, Grep, Shell, TodoWrite, WebFetch, Agent.",
             autre = autre
@@ -984,6 +1023,10 @@ pub fn nom_canonique(nom: &str) -> String {
         "todowrite" | "todo_write" | "todo" | "update_todos" => "TodoWrite",
         "webfetch" | "web_fetch" | "fetch" | "fetch_url" => "WebFetch",
         "agent" | "task" | "subagent" => "Agent",
+        "screenshot" | "capture" | "take_screenshot" => "Screenshot",
+        "click" | "mouse_click" | "left_click" | "clic" => "Click",
+        "type" | "type_text" | "keyboard" | "key" | "frappe" => "Type",
+        "screen" | "ecran" => "Screen",
         _ => return nom.to_string(),
     }
     .to_string()

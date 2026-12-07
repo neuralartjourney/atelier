@@ -22,6 +22,29 @@ pub fn entete_resume() -> &'static str {
     tm!("[Résumé automatique de la conversation jusqu'ici. Les échanges d'origine ont été retirés pour libérer de la mémoire.]")
 }
 
+/// Le début du message qui montre une capture d'écran au modèle. L'écran le reconnaît à ce début.
+pub fn entete_capture() -> &'static str {
+    tm!("[Capture d'écran] Voici l'image demandée.")
+}
+
+/// Vrai si ce message est une capture d'écran montrée au modèle (dans la langue en cours ou en français).
+pub fn est_une_capture(texte: &str) -> bool {
+    texte.starts_with("[Capture d'écran]") || texte.starts_with(entete_capture())
+}
+
+/// Retire l'image des captures d'écran déjà montrées : seule la plus récente reste dans la conversation.
+fn retirer_captures(messages: &mut [Value]) {
+    for m in messages.iter_mut() {
+        let est_capture = m.get("role").and_then(Value::as_str) == Some("user")
+            && m.get("content").and_then(Value::as_array).is_some_and(|parties| {
+                parties.len() > 1 && parties[0].get("text").and_then(Value::as_str).is_some_and(est_une_capture)
+            });
+        if est_capture {
+            m["content"] = Value::String(format!("{} {}", entete_capture(), tm!("(Image retirée : une capture plus récente la remplace.)")));
+        }
+    }
+}
+
 /// Le début du rappel glissé dans la conversation quand le modèle n'a rien répondu. L'écran le reconnaît à ce début.
 pub fn entete_rappel() -> &'static str {
     tm!("[Rappel automatique]")
@@ -290,7 +313,7 @@ impl Agent {
     }
 
     fn outils(&self, profondeur: u8) -> Vec<Value> {
-        tools::definitions(profondeur == 0)
+        tools::definitions(profondeur == 0, self.cfg.ecran && profondeur == 0)
             .into_iter()
             .filter(|d| {
                 let nom = d.pointer("/function/name").and_then(Value::as_str).unwrap_or("");
@@ -449,6 +472,16 @@ impl Agent {
                 }
                 messages.push(json!({"role": "tool", "tool_call_id": id, "name": nom, "content": sortie.texte}));
             }
+            if let Some(png) = self.etat.image_en_attente.take() {
+                // Une capture d'écran se montre dans un message à part, après les résultats ; les captures plus
+                // anciennes sont retirées, pour ne garder qu'une image en mémoire.
+                retirer_captures(messages);
+                let code = base64::engine::general_purpose::STANDARD.encode(png);
+                messages.push(json!({"role": "user", "content": [
+                    {"type": "text", "text": entete_capture()},
+                    {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{code}")}}
+                ]}));
+            }
             if refuse {
                 return Ok(String::new());
             }
@@ -484,6 +517,7 @@ impl Agent {
                     }
                     "WebFetch" => args.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
                     "Write" | "Edit" => tools::resoudre(&self.cfg, args.get("file_path").and_then(Value::as_str).unwrap_or("")).display().to_string(),
+                    "Screenshot" | "Click" | "Type" => crate::ecran::detail(nom, args),
                     _ => args.to_string(),
                 };
                 let decision = f.demander(Demande { resume: resume.to_string(), detail, vue, toujours: toujours.as_ref().map(|(l, _)| l.clone()) });

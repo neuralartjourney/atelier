@@ -594,7 +594,7 @@ impl App {
                     let t = session::texte_de(&m["content"]);
                     if t.starts_with("[Résumé automatique") || t.starts_with(crate::agent::entete_resume()) {
                         self.info(t!("Début de conversation résumé (les échanges d'origine sont archivés)."));
-                    } else if !t.starts_with("[Rappel automatique]") && !t.starts_with(crate::agent::entete_rappel()) {
+                    } else if !t.starts_with("[Rappel automatique]") && !t.starts_with(crate::agent::entete_rappel()) && !crate::agent::est_une_capture(&t) {
                         self.ajouter(Bloc::Personne(t));
                     }
                 }
