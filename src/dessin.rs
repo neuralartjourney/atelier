@@ -28,52 +28,52 @@ impl App {
         let dedans = larg.clamp(40, 76) - 4;
         let duree = |d: &std::time::Instant| {
             let s = d.elapsed().as_secs();
-            if s >= 60 { format!("{} min {:02} s", s / 60, s % 60) } else { format!("{s} s") }
+            if s >= 60 { t!("{m} min {s} s", m = s / 60, s = format!("{:02}", s % 60)) } else { t!("{s} s", s = s) }
         };
         // L'état du moteur en quelques mots, et une ligne de détail quand il y a quelque chose à dire.
         let mut detail: Option<(String, Color)> = None;
         let (etat, couleur) = if self.pret() {
-            (if self.moteur.is_some() { "prêt · lancé par Atelier".to_string() } else { "prêt".to_string() }, VERT)
+            (if self.moteur.is_some() { t!("prêt · lancé par Atelier").to_string() } else { t!("prêt").to_string() }, VERT)
         } else {
             match &self.etat_moteur {
-                EtatMoteur::Preparation => ("recherche du moteur…".to_string(), JAUNE),
+                EtatMoteur::Preparation => (t!("recherche du moteur…").to_string(), JAUNE),
                 EtatMoteur::Demarrage { depuis, ligne } => {
                     let l = ligne.trim().trim_start_matches("[strata]").trim();
-                    let l = if l.is_empty() { "Le chargement prend une à trois minutes ; l'ordinateur peut ralentir." } else { l };
+                    let l = if l.is_empty() { t!("Le chargement prend une à trois minutes ; l'ordinateur peut ralentir.") } else { l };
                     detail = Some((l.to_string(), GRIS));
-                    (format!("le modèle se charge… {}", duree(depuis)), JAUNE)
+                    (t!("le modèle se charge… {duree}", duree = duree(depuis)), JAUNE)
                 }
-                EtatMoteur::Attente { depuis } => (format!("un moteur déjà lancé se charge… {}", duree(depuis)), JAUNE),
+                EtatMoteur::Attente { depuis } => (t!("un moteur déjà lancé se charge… {duree}", duree = duree(depuis)), JAUNE),
                 EtatMoteur::Bloque(t) => {
                     detail = Some((t.clone(), ROUGE));
-                    ("non lancé : la carte graphique est prise".to_string(), ROUGE)
+                    (t!("non lancé : la carte graphique est prise").to_string(), ROUGE)
                 }
                 EtatMoteur::Impossible(t) => {
                     detail = Some((t.clone(), ROUGE));
-                    ("le moteur n'a pas démarré".to_string(), ROUGE)
+                    (t!("le moteur n'a pas démarré").to_string(), ROUGE)
                 }
                 EtatMoteur::Rien => match (&self.sante, self.sante_connue) {
-                    (Some(_), _) => ("le modèle se charge…".to_string(), JAUNE),
-                    (None, true) => ("arrêté · /demarrer pour le lancer".to_string(), ROUGE),
-                    (None, false) => ("vérification…".to_string(), GRIS),
+                    (Some(_), _) => (t!("le modèle se charge…").to_string(), JAUNE),
+                    (None, true) => (t!("arrêté · /demarrer pour le lancer").to_string(), ROUGE),
+                    (None, false) => (t!("vérification…").to_string(), GRIS),
                 },
             }
         };
         let rangs: Vec<Vec<Span<'static>>> = vec![
             vec![Span::styled("◆ Atelier", gras(ACCENT)), Span::styled(format!("  {VERSION}"), st(GRIS))],
-            vec![Span::styled("  Assistant de code local, branché sur votre modèle", st(TEXTE))],
+            vec![Span::styled(t!("  Assistant de code local, branché sur votre modèle"), st(TEXTE))],
             vec![],
             vec![
-                Span::styled("  Modèle   ", st(GRIS)),
-                Span::styled(format!("{} · réflexion {}", self.cfg.nom_affiche, self.cfg.effort), st(TEXTE)),
+                Span::styled(t!("  Modèle   "), st(GRIS)),
+                Span::styled(t!("{modele} · réflexion {effort}", effort = self.cfg.effort, modele = self.cfg.nom_affiche), st(TEXTE)),
             ],
             vec![
-                Span::styled("  Moteur   ", st(GRIS)),
+                Span::styled(t!("  Moteur   "), st(GRIS)),
                 Span::styled(format!("{} · ", self.cfg.base_url.trim_start_matches("http://")), st(TEXTE)),
                 Span::styled(etat, st(couleur)),
             ],
             vec![
-                Span::styled("  Dossier  ", st(GRIS)),
+                Span::styled(t!("  Dossier  "), st(GRIS)),
                 Span::styled(tronquer(&self.cfg.cwd.display().to_string(), dedans.saturating_sub(11)), st(TEXTE)),
             ],
         ];
@@ -94,21 +94,21 @@ impl App {
         }
         lignes.push(Line::default());
         if self.blocs.is_empty() {
-            lignes.push(Line::from(Span::styled(" Écrivez ce que vous voulez faire, en français, puis Entrée. Par exemple :", st(GRIS))));
+            lignes.push(Line::from(Span::styled(t!(" Écrivez ce que vous voulez faire, en français, puis Entrée. Par exemple :"), st(GRIS))));
             for ex in [
-                "Explique-moi ce que fait ce projet",
-                "Trouve pourquoi le programme plante au démarrage et corrige-le",
-                "Ajoute un bouton « Exporter » et vérifie que tout se construit",
+                t!("Explique-moi ce que fait ce projet"),
+                t!("Trouve pourquoi le programme plante au démarrage et corrige-le"),
+                t!("Ajoute un bouton « Exporter » et vérifie que tout se construit"),
             ] {
                 lignes.push(Line::from(vec![Span::styled("   › ", st(ACCENT)), Span::styled(ex, st(TEXTE))]));
             }
             lignes.push(Line::default());
             lignes.push(Line::from(Span::styled(
-                " /aide : les commandes   ·   Maj+Tab : changer de mode   ·   Échap : interrompre",
+                t!(" /aide : les commandes   ·   Maj+Tab : changer de mode   ·   Échap : interrompre"),
                 st(SOMBRE),
             )));
             lignes.push(Line::from(Span::styled(
-                " /dossier C:\\chemin\\du\\projet : travailler dans un autre dossier que celui affiché ci-dessus",
+                t!(" /dossier C:\\chemin\\du\\projet : travailler dans un autre dossier que celui affiché ci-dessus"),
                 st(SOMBRE),
             )));
             lignes.push(Line::default());
@@ -131,12 +131,12 @@ impl App {
             Bloc::Reflexion { texte, debut, secondes } => {
                 let italique = Style::default().fg(SOMBRE).add_modifier(Modifier::ITALIC);
                 let titre = match secondes {
-                    Some(s) => format!("∴ A réfléchi {s} s"),
-                    None => format!("∴ Réflexion en cours, {} s", debut.elapsed().as_secs()),
+                    Some(s) => t!("∴ A réfléchi {s} s", s = s),
+                    None => t!("∴ Réflexion en cours, {s} s", s = debut.elapsed().as_secs()),
                 };
                 l.push(Line::from(vec![
                     Span::styled(titre, Style::default().fg(VIOLET).add_modifier(Modifier::ITALIC)),
-                    Span::styled(if tout_montrer { "" } else { "  (Ctrl+O pour la lire)" }, st(SOMBRE)),
+                    Span::styled(if tout_montrer { "" } else { t!("  (Ctrl+O pour la lire)") }, st(SOMBRE)),
                 ]));
                 let p = [Span::styled("  ", italique)];
                 let corps: Vec<Line<'static>> = texte
@@ -221,11 +221,11 @@ impl App {
         }
         if self.saisie.car.is_empty() {
             let invite = if self.occupe {
-                "Vous pouvez déjà écrire la suite : elle partira à la fin du travail"
+                t!("Vous pouvez déjà écrire la suite : elle partira à la fin du travail")
             } else if self.reprise.is_some() {
-                "Tapez le numéro de la conversation à reprendre"
+                t!("Tapez le numéro de la conversation à reprendre")
             } else {
-                "Écrivez votre demande…  ( / pour les commandes )"
+                t!("Écrivez votre demande…  ( / pour les commandes )")
             };
             return (vec![Line::from(vec![Span::styled("› ", gras(ACCENT)), Span::styled(tronquer(invite, dispo), st(SOMBRE))])], cur);
         }
@@ -267,17 +267,17 @@ impl App {
                 let n = corps.len();
                 if n > reste {
                     corps.truncate(reste - 1);
-                    corps.push(Line::from(Span::styled(format!("  … {} lignes de plus", n + 1 - reste), st(SOMBRE))));
+                    corps.push(Line::from(Span::styled(t!("  … {n} lignes de plus", n = n + 1 - reste), st(SOMBRE))));
                 }
                 l.extend(corps);
             }
         }
         l.push(Line::default());
-        let mut choix: Vec<String> = vec!["Oui".to_string()];
+        let mut choix: Vec<String> = vec![t!("Oui").to_string()];
         if let Some(t) = &a.demande.toujours {
             choix.push(t.clone());
         }
-        choix.push("Non, et dire quoi faire à la place (Échap)".to_string());
+        choix.push(t!("Non, et dire quoi faire à la place (Échap)").to_string());
         for (i, c) in choix.iter().enumerate() {
             let actif = i == a.choix;
             let style = if actif { gras(ACCENT) } else { st(TEXTE) };
@@ -291,7 +291,7 @@ impl App {
         let zone = f.area();
         f.render_widget(Block::default().style(Style::default().bg(FOND).fg(TEXTE)), zone);
         if zone.width < 34 || zone.height < 10 {
-            f.render_widget(Paragraph::new("Fenêtre trop petite"), zone);
+            f.render_widget(Paragraph::new(t!("Fenêtre trop petite")), zone);
             return;
         }
         let larg = (zone.width as usize).saturating_sub(2);
@@ -353,7 +353,7 @@ impl App {
         }
         f.render_widget(Paragraph::new(lignes), Rect { x: z.x + 1, y: z.y, width: z.width.saturating_sub(2), height: z.height });
         if self.defilement > 0 {
-            let t = format!(" ↓ {} lignes plus bas · Ctrl+Fin pour revenir ", self.defilement);
+            let t = t!(" ↓ {n} lignes plus bas · Ctrl+Fin pour revenir ", n = self.defilement);
             let w = largeur(&t) as u16;
             if z.width > w + 2 && z.height > 0 {
                 f.render_widget(
@@ -370,16 +370,16 @@ impl App {
             let mut spans = vec![
                 Span::styled(format!(" {roue} "), st(ACCENT)),
                 Span::styled(tronquer(&self.activite, larg.saturating_sub(48).max(16)), st(TEXTE)),
-                Span::styled(format!("  {s} s"), st(GRIS)),
+                Span::styled(format!("  {}", t!("{s} s", s = s)), st(GRIS)),
             ];
             if let Some(v) = self.vitesse {
-                spans.push(Span::styled(format!(" · {v:.0} jetons/s"), st(GRIS)));
+                spans.push(Span::styled(format!(" · {}", t!("{v} jetons/s", v = format!("{v:.0}"))), st(GRIS)));
             }
-            spans.push(Span::styled(" · Échap pour interrompre", st(SOMBRE)));
+            spans.push(Span::styled(t!(" · Échap pour interrompre"), st(SOMBRE)));
             let mut l = vec![Line::from(spans)];
             for t in self.file.iter().take(3) {
                 l.push(Line::from(Span::styled(
-                    format!("   ↳ à suivre : {}", tronquer(&t.replace('\n', " "), larg.saturating_sub(18))),
+                    t!("   ↳ à suivre : {texte}", texte = tronquer(&t.replace('\n', " "), larg.saturating_sub(18))),
                     st(SOMBRE),
                 )));
             }
@@ -390,7 +390,7 @@ impl App {
         let z = parties[2];
         let mode = self.mode();
         let (titre, couleur) = match &self.accord {
-            Some(_) => (" Votre accord est demandé ", JAUNE),
+            Some(_) => (t!(" Votre accord est demandé "), JAUNE),
             None => ("", if mode == Mode::Normal { SOMBRE } else { couleur_mode(mode) }),
         };
         let cadre = Block::default()
@@ -431,7 +431,7 @@ impl App {
                     let actif = i == choisi;
                     Line::from(vec![
                         Span::styled(format!(" {} {c:<13}", if actif { "›" } else { " " }), if actif { gras(ACCENT) } else { st(TEXTE) }),
-                        Span::styled((*d).to_string(), st(GRIS)),
+                        Span::styled(crate::langue::tr(*d).to_string(), st(GRIS)),
                     ])
                 })
                 .collect();
@@ -444,14 +444,14 @@ impl App {
             Some((t, quand)) if quand.elapsed() < Duration::from_secs(2) => vec![Span::styled(format!(" {t}"), st(JAUNE))],
             _ => vec![
                 Span::styled(format!(" ⏵ {}", mode.nom()), st(couleur_mode(mode))),
-                Span::styled("  (Maj+Tab pour changer)", st(SOMBRE)),
+                Span::styled(t!("  (Maj+Tab pour changer)"), st(SOMBRE)),
             ],
         };
         let memoire = match self.usage {
-            Some(u) => format!("mémoire {} %", (u.prompt + u.reponse) * 100 / self.cfg.max_context.max(1)),
-            None => "mémoire 0 %".to_string(),
+            Some(u) => t!("mémoire {n} %", n = (u.prompt + u.reponse) * 100 / self.cfg.max_context.max(1)),
+            None => t!("mémoire 0 %").to_string(),
         };
-        let droite = format!("{} · réflexion {} · {memoire} ", self.cfg.nom_affiche, self.cfg.effort);
+        let droite = t!("{modele} · réflexion {effort} · {memoire} ", memoire = memoire, effort = self.cfg.effort, modele = self.cfg.nom_affiche);
         let wg: usize = gauche.iter().map(|s| largeur(&s.content)).sum();
         let wd = largeur(&droite);
         let mut spans = gauche;
