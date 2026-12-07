@@ -43,7 +43,7 @@ pub fn texte_de(contenu: &Value) -> String {
             .iter()
             .filter_map(|p| match p.get("type").and_then(Value::as_str) {
                 Some("text") => p.get("text").and_then(Value::as_str).map(str::to_string),
-                Some("image_url") => Some("[image]".to_string()),
+                Some("image_url") => Some(t!("[image]").to_string()),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -128,10 +128,10 @@ pub fn lister(dossier_travail: &Path) -> Vec<Resume> {
 pub fn age(quand: SystemTime) -> String {
     let s = SystemTime::now().duration_since(quand).map(|d| d.as_secs()).unwrap_or(0);
     match s {
-        0..=89 => "à l'instant".to_string(),
-        90..=5399 => format!("il y a {} min", s / 60),
-        5400..=129_599 => format!("il y a {} h", s / 3600),
-        _ => format!("il y a {} j", s / 86_400),
+        0..=89 => t!("à l'instant").to_string(),
+        90..=5399 => t!("il y a {n} min", n = s / 60),
+        5400..=129_599 => t!("il y a {n} h", n = s / 3600),
+        _ => t!("il y a {n} j", n = s / 86_400),
     }
 }
 
