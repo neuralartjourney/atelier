@@ -190,6 +190,7 @@ pub fn consignes(cfg: &Config, memoire: &[PathBuf]) -> String {
         "\n# Fichiers joints\n\
 - Quand la personne joint un fichier, son chemin complet est écrit entre guillemets dans son message.\n\
 - Une image jointe vous est montrée directement. Un fichier texte se lit avec Read.\n\
+- Si c'est un dossier, explorez-le avec Glob et Grep (paramètre path), puis lisez avec Read les fichiers utiles à la demande. Pour un grand dossier, donnez d'abord une vue d'ensemble (ce qu'il contient, comment il est rangé) plutôt que de tout lire.\n\
 - Une archive (.zip, .rar, .7z, .tar, .gz) ne se lit pas avec Read. Regardez d'abord son contenu avec Shell (tar -tf \"chemin\"), puis extrayez-la dans un sous-dossier si c'est utile (tar -xf \"chemin\" -C sous-dossier, ou Expand-Archive pour un .zip). Si tar ne sait pas la lire, dites à la personne qu'il faut un programme comme 7-Zip.\n"
     ));
     if cfg.ecran {
