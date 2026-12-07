@@ -139,7 +139,7 @@ struct Options {
 
 fn reglages(o: &Options) -> Result<Config, String> {
     let cwd = match &o.dossier {
-        Some(d) => std::fs::canonicalize(d).map_err(|e| format!("Dossier de travail introuvable ({}) : {e}", d.display()))?,
+        Some(d) => std::fs::canonicalize(d).map_err(|e| t!("Dossier de travail introuvable ({dossier}) : {e}", e = e, dossier = d.display()))?,
         None => {
             // Lancée par un bouton (pas depuis un terminal), l'appli se trouve dans son propre dossier, qui
             // n'intéresse personne : elle reprend alors le dernier dossier de travail choisi dans la fenêtre.
@@ -148,7 +148,7 @@ fn reglages(o: &Options) -> Result<Config, String> {
             match config::dernier_dossier().filter(|_| par_bouton) {
                 Some(d) => d,
                 None if par_bouton && documents.is_dir() => documents,
-                None => std::env::current_dir().map_err(|e| format!("Dossier courant illisible : {e}"))?,
+                None => std::env::current_dir().map_err(|e| t!("Dossier courant illisible : {e}", e = e))?,
             }
         }
     };
@@ -163,10 +163,10 @@ fn reglages(o: &Options) -> Result<Config, String> {
         c.nom_affiche = m.clone();
     }
     if let Some(e) = &o.effort {
-        c.effort = normaliser_effort(e).ok_or_else(|| format!("Niveau de réflexion inconnu : « {e} ». Choix : off, low, high, xhigh."))?;
+        c.effort = normaliser_effort(e).ok_or_else(|| t!("Niveau de réflexion inconnu : « {e} ». Choix : off, low, high, xhigh.", e = e))?;
     }
     if let Some(m) = &o.mode {
-        c.mode = Mode::depuis(m).ok_or_else(|| format!("Mode inconnu : « {m} ». Choix : default, acceptEdits, plan, dontAsk, bypassPermissions."))?;
+        c.mode = Mode::depuis(m).ok_or_else(|| t!("Mode inconnu : « {m} ». Choix : default, acceptEdits, plan, dontAsk, bypassPermissions.", m = m))?;
     }
     if o.sans_accord {
         c.mode = Mode::ToutAutoriser;
@@ -240,8 +240,11 @@ impl Facade for Impression {
 
     fn demander(&mut self, d: Demande) -> Decision {
         eprintln!(
-            "Action refusée faute d'accord : {}. Pour l'autoriser, relancez avec --permission-mode acceptEdits, --allowed-tools ou --dangerously-skip-permissions.",
-            d.resume
+            "{}",
+            t!(
+                "Action refusée faute d'accord : {resume}. Pour l'autoriser, relancez avec --permission-mode acceptEdits, --allowed-tools ou --dangerously-skip-permissions.",
+                resume = d.resume
+            )
         );
         Decision::Non
     }
@@ -257,11 +260,11 @@ fn repondre_et_quitter(cfg: Config, o: &Options, mut demande: String) -> i32 {
         }
     }
     if demande.trim().is_empty() {
-        eprintln!("Erreur : avec --print il faut une demande, en argument ou sur l'entrée standard.");
+        eprintln!("{}", t!("Erreur : avec --print il faut une demande, en argument ou sur l'entrée standard."));
         return 1;
     }
     if !["text", "json", "stream-json"].contains(&o.forme.as_str()) {
-        eprintln!("Erreur : forme de sortie inconnue « {} ». Choix : text, json, stream-json.", o.forme);
+        eprintln!("{}", t!("Erreur : forme de sortie inconnue « {forme} ». Choix : text, json, stream-json.", forme = o.forme));
         return 1;
     }
     let debut = Instant::now();
@@ -276,7 +279,7 @@ fn repondre_et_quitter(cfg: Config, o: &Options, mut demande: String) -> i32 {
         });
         let (m, souci) = moteur::assurer(&cfg, sur);
         if m.is_some() {
-            eprintln!("Moteur du modèle lancé par Atelier ; il sera arrêté à la fin.");
+            eprintln!("{}", t!("Moteur du modèle lancé par Atelier ; il sera arrêté à la fin."));
         }
         if let Some(t) = souci {
             eprintln!("{t}");
@@ -299,7 +302,7 @@ fn repondre_et_quitter(cfg: Config, o: &Options, mut demande: String) -> i32 {
     } else if let Some(nom) = o.reprendre.as_deref().filter(|n| !n.is_empty()) {
         let fichier = session::dossier_sessions(&agent.cfg.cwd).join(format!("{}.jsonl", nom.trim_end_matches(".jsonl")));
         if !agent.reprendre(&fichier) {
-            eprintln!("Erreur : conversation introuvable : {nom}");
+            eprintln!("{}", t!("Erreur : conversation introuvable : {nom}", nom = nom));
             if let Some(mut m) = moteur_lance {
                 m.arreter();
             }
@@ -316,7 +319,7 @@ fn repondre_et_quitter(cfg: Config, o: &Options, mut demande: String) -> i32 {
     match o.forme.as_str() {
         "text" => {
             if erreur {
-                eprintln!("Erreur : {texte}");
+                eprintln!("{}", t!("Erreur : {e}", e = texte));
             } else {
                 println!("{}", texte.trim_end());
             }
@@ -347,13 +350,13 @@ fn image_de_controle(cfg: Config, chemin: &std::path::Path, demo: bool) -> i32 {
     let mut terminal = match ratatui::Terminal::new(ratatui::backend::TestBackend::new(112, 34)) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("Erreur : écran de contrôle impossible à préparer : {e}");
+            eprintln!("{}", t!("Erreur : écran de contrôle impossible à préparer : {e}", e = e));
             return 1;
         }
     };
     for _ in 0..120 {
         if let Err(e) = terminal.draw(|f| app.dessiner(f)) {
-            eprintln!("Erreur : dessin impossible : {e}");
+            eprintln!("{}", t!("Erreur : dessin impossible : {e}", e = e));
             return 1;
         }
     }
@@ -361,7 +364,7 @@ fn image_de_controle(cfg: Config, chemin: &std::path::Path, demo: bool) -> i32 {
     match shot::enregistrer(terminal.backend().buffer(), chemin, curseur) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("Erreur : {e}");
+            eprintln!("{}", t!("Erreur : {e}", e = e));
             1
         }
     }
@@ -387,7 +390,7 @@ fn ecran_de_discussion(cfg: Config, o: &Options, demande: String) -> i32 {
         app.premier_message(demande);
     }
     if let Err(e) = crossterm::terminal::enable_raw_mode() {
-        eprintln!("Erreur : ce terminal ne permet pas l'écran de discussion ({e}). Essayez --print.");
+        eprintln!("{}", t!("Erreur : ce terminal ne permet pas l'écran de discussion ({e}). Essayez --print.", e = e));
         return 1;
     }
     let _ = crossterm::execute!(
@@ -407,14 +410,14 @@ fn ecran_de_discussion(cfg: Config, o: &Options, demande: String) -> i32 {
     };
     remettre_terminal();
     if app.moteur_lance_ici() {
-        println!("Arrêt du moteur du modèle…");
+        println!("{}", t!("Arrêt du moteur du modèle…"));
         app.arreter_moteur();
-        println!("Moteur arrêté : la carte graphique est libre.");
+        println!("{}", t!("Moteur arrêté : la carte graphique est libre."));
     }
     match resultat {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("Erreur : {e}");
+            eprintln!("{}", t!("Erreur : {e}", e = e));
             1
         }
     }
@@ -430,8 +433,12 @@ fn main() {
                 std::process::exit(0);
             }
             let fautif = e.get(clap::error::ContextKind::InvalidArg).map(|v| v.to_string()).unwrap_or_default();
-            let fautif = if fautif.is_empty() { String::new() } else { format!(" : {fautif}") };
-            eprintln!("Erreur : option inconnue ou incomplète{fautif}. Tapez « atelier --help » pour la liste des options.");
+            let message = if fautif.is_empty() {
+                t!("Erreur : option inconnue ou incomplète. Tapez « atelier --help » pour la liste des options.").to_string()
+            } else {
+                t!("Erreur : option inconnue ou incomplète : {fautif}. Tapez « atelier --help » pour la liste des options.", fautif = fautif)
+            };
+            eprintln!("{message}");
             std::process::exit(1);
         }
     };
@@ -440,7 +447,7 @@ fn main() {
     let cfg = match reglages(&o) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("Erreur : {e}");
+            eprintln!("{}", t!("Erreur : {e}", e = e));
             std::process::exit(1);
         }
     };
@@ -469,7 +476,7 @@ fn main() {
         if sortie_terminal || (console::brancher_sur_une_console(!std::io::stdin().is_terminal()) && std::io::stdout().is_terminal()) {
             ecran_de_discussion(cfg, &o, demande)
         } else {
-            eprintln!("Erreur : impossible d'ouvrir une fenêtre de terminal. Lancez l'appli depuis un terminal, ou sans --terminal.");
+            eprintln!("{}", t!("Erreur : impossible d'ouvrir une fenêtre de terminal. Lancez l'appli depuis un terminal, ou sans --terminal."));
             1
         }
     } else {

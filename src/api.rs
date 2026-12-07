@@ -52,13 +52,14 @@ pub enum ErreurApi {
 impl ErreurApi {
     pub fn message(&self) -> String {
         match self {
-            ErreurApi::Injoignable(m) => format!(
-                "Le serveur du modèle ne répond pas ({m}). Lancez Strata, ou tapez /demarrer."
+            ErreurApi::Injoignable(m) => t!(
+                "Le serveur du modèle ne répond pas ({m}). Lancez Strata, ou tapez /demarrer.",
+                m = m
             ),
-            ErreurApi::Contexte(m) => format!("La conversation ne tient plus dans la mémoire du modèle : {m}"),
-            ErreurApi::Serveur(code, m) => format!("Le serveur a répondu une erreur {code} : {m}"),
-            ErreurApi::Flux(m) => format!("La réponse s'est interrompue : {m}"),
-            ErreurApi::Annule => "Interrompu.".to_string(),
+            ErreurApi::Contexte(m) => t!("La conversation ne tient plus dans la mémoire du modèle : {m}", m = m),
+            ErreurApi::Serveur(code, m) => t!("Le serveur a répondu une erreur {code} : {m}", code = code, m = m),
+            ErreurApi::Flux(m) => t!("La réponse s'est interrompue : {m}", m = m),
+            ErreurApi::Annule => t!("Interrompu.").to_string(),
         }
     }
 }
@@ -277,7 +278,7 @@ pub fn discuter(
         return Err(ErreurApi::Annule);
     }
     if !fini && r.texte.is_empty() && r.reflexion.is_empty() && r.appels.is_empty() {
-        return Err(ErreurApi::Flux("le serveur a fermé la connexion sans rien répondre".to_string()));
+        return Err(ErreurApi::Flux(t!("le serveur a fermé la connexion sans rien répondre").to_string()));
     }
     r.appels.retain(|a| !a.nom.is_empty());
     for (i, a) in r.appels.iter_mut().enumerate() {

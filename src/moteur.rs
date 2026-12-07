@@ -235,17 +235,18 @@ pub fn preparer(cfg: &Config, sur: SurLigne) -> Depart {
     let Some(cmd) = cfg.moteur_cmd.as_ref().filter(|c| !c.is_empty()) else {
         if cfg.strata_config.as_os_str().is_empty() {
             return Depart::Impossible(
-                "Aucun moteur n'est réglé. Indiquez « strata_config » (le réglage de Strata) ou « engine_command » dans les réglages, ou lancez votre serveur vous-même.".to_string(),
+                t!("Aucun moteur n'est réglé. Indiquez « strata_config » (le réglage de Strata) ou « engine_command » dans les réglages, ou lancez votre serveur vous-même.").to_string(),
             );
         }
-        return Depart::Impossible(format!(
-            "Le moteur n'a pas été trouvé (réglage de Strata lu : {}). Lancez Strata vous-même, ou indiquez « engine_command » dans les réglages.",
-            cfg.strata_config.display()
+        return Depart::Impossible(t!(
+            "Le moteur n'a pas été trouvé (réglage de Strata lu : {reglage}). Lancez Strata vous-même, ou indiquez « engine_command » dans les réglages.",
+            reglage = cfg.strata_config.display()
         ));
     };
     if let Some(nom) = occupant(cfg) {
-        return Depart::Bloque(format!(
-            "« {nom} » est ouvert et utilise la carte graphique : le moteur n'a pas été lancé. Fermez-le, puis tapez /demarrer."
+        return Depart::Bloque(t!(
+            "« {nom} » est ouvert et utilise la carte graphique : le moteur n'a pas été lancé. Fermez-le, puis tapez /demarrer.",
+            nom = nom
         ));
     }
     let port = cfg.base_url.rsplit(':').next().unwrap_or("").trim_end_matches('/').to_string();
@@ -255,7 +256,7 @@ pub fn preparer(cfg: &Config, sur: SurLigne) -> Depart {
     let de_strata = cmd.iter().any(|a| a.ends_with("server.py"));
     let mut moteur = match lancer(cfg, cmd, de_strata, &sur) {
         Ok(m) => m,
-        Err(e) => return Depart::Impossible(format!("Le moteur n'a pas pu être lancé ({}) : {e}", cmd[0])),
+        Err(e) => return Depart::Impossible(t!("Le moteur n'a pas pu être lancé ({commande}) : {e}", e = e, commande = cmd[0])),
     };
     if de_strata {
         // Si cette version de Strata ne connaît pas la surveillance par tube, elle refuse de démarrer
@@ -267,7 +268,7 @@ pub fn preparer(cfg: &Config, sur: SurLigne) -> Depart {
                 if refus {
                     return match lancer(cfg, cmd, false, &sur) {
                         Ok(m) => Depart::Lance(m),
-                        Err(e) => Depart::Impossible(format!("Le moteur n'a pas pu être lancé : {e}")),
+                        Err(e) => Depart::Impossible(t!("Le moteur n'a pas pu être lancé : {e}", e = e)),
                     };
                 }
                 break;
@@ -333,11 +334,11 @@ pub fn assurer(cfg: &Config, sur: SurLigne) -> (Option<Moteur>, Option<String>) 
         if let Some(m) = &mut moteur {
             if let Some(code) = m.termine() {
                 let fin = m.fin_du_journal(8);
-                return (None, Some(format!("Le moteur s'est arrêté pendant le chargement (code {code}).\n{fin}")));
+                return (None, Some(t!("Le moteur s'est arrêté pendant le chargement (code {code}).\n{fin}", code = code, fin = fin)));
             }
         }
         if Instant::now() > limite {
-            return (moteur, Some("Le moteur n'est pas prêt après dix minutes.".to_string()));
+            return (moteur, Some(t!("Le moteur n'est pas prêt après dix minutes.").to_string()));
         }
         std::thread::sleep(Duration::from_millis(700));
     }

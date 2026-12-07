@@ -44,11 +44,11 @@ impl Mode {
     }
     pub fn nom(self) -> &'static str {
         match self {
-            Mode::Normal => "accord demandé",
-            Mode::AccepteModifs => "modifications acceptées",
-            Mode::Plan => "plan (lecture seule)",
-            Mode::SansQuestion => "sans question (refus si non permis)",
-            Mode::ToutAutoriser => "tout autorisé",
+            Mode::Normal => t!("accord demandé"),
+            Mode::AccepteModifs => t!("modifications acceptées"),
+            Mode::Plan => t!("plan (lecture seule)"),
+            Mode::SansQuestion => t!("sans question (refus si non permis)"),
+            Mode::ToutAutoriser => t!("tout autorisé"),
         }
     }
     pub fn suivant(self) -> Mode {
@@ -151,7 +151,7 @@ impl Config {
         Config {
             base_url: format!("http://127.0.0.1:{PORT_DEFAUT}"),
             model: String::new(),
-            nom_affiche: "modèle local".to_string(),
+            nom_affiche: t!("modèle local").to_string(),
             effort: "high".to_string(),
             mode: Mode::Normal,
             max_context: CONTEXTE_DEFAUT,
