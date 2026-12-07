@@ -1053,7 +1053,7 @@ mod essais;
 mod essais_archives {
     #[test]
     fn une_archive_est_reconnue_a_son_extension() {
-        assert!(super::est_archive(std::path::Path::new("C:\dossier\Jeu.ZIP")));
+        assert!(super::est_archive(std::path::Path::new("C:/dossier/Jeu.ZIP")));
         assert!(super::est_archive(std::path::Path::new("sauvegarde.rar")));
         assert!(!super::est_archive(std::path::Path::new("notes.txt")));
     }
