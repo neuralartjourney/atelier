@@ -2,173 +2,131 @@
 
 **A local coding assistant with its own window, running on your own model. Nothing leaves your computer.**
 
+[Français](README.fr.md)
+
 Atelier is a desktop app for Windows, written in Rust. You pick a folder, type what you want, and a model running
 on your own graphics card reads, edits and runs your code. Every file change is shown in red and green, and
 anything that writes a file, runs a command or goes on the web asks for your approval first.
 
-The interface is in French for now. Other languages and a one-step installer are being added.
-English speakers: the model answers in the language you write in.
+![The Atelier window](docs/apercu.png)
 
-![La fenêtre d'Atelier](docs/apercu.png)
+- **Local.** The model runs on your machine; your conversations stay on your disk. Nothing goes out, except when
+  the model asks to read a web page and you say yes.
+- **Self-contained.** When it opens, Atelier starts the model engine by itself; when it closes, it stops the
+  engine and gives the graphics card back.
+- **Under your control.** Reading is free; writing, running a command or going on the web needs your approval.
+  The previous content of a file is kept before every change, and `/annuler` puts it back.
+- **In your language.** The interface follows the language of Windows: English, French, Spanish, Portuguese,
+  Italian, German, Dutch, Polish, Russian, Ukrainian, Turkish, Chinese, Japanese and Korean. Adding a language is
+  one JSON file (see [Languages](#languages)).
 
----
+## Install
 
-## En bref
-
-Atelier est un assistant de programmation local, dans sa propre fenêtre, branché sur un modèle qui tourne sur
-votre ordinateur. Rien ne sort de la machine, sauf quand le modèle demande à lire une page web et que vous dites oui.
-
-- **Local** : le modèle tourne chez vous, vos conversations restent sur votre disque.
-- **Autonome** : à l'ouverture, Atelier lance lui-même le moteur du modèle ; à la fermeture, il l'arrête et rend
-  la carte graphique.
-- **Sous votre contrôle** : lire est libre ; écrire, lancer une commande ou aller sur le web demande votre accord.
-  Avant chaque écriture l'ancien contenu est gardé, et `/annuler` le remet.
-- **Lisible** : chaque modification de fichier est montrée en rouge et vert, la réflexion du modèle est repliée
-  et s'ouvre d'un clic.
-
-## État du projet
-
-Première version (0.1.0), essayée sur un seul ordinateur : Windows 11, carte graphique AMD, moteur
-[Strata](https://github.com/Niko1221/Strata) 0.2.28 et un modèle Qwen4. Elle n'a pas été essayée avec d'autres
-moteurs ni sur d'autres systèmes. L'interface est en français.
-
-## Ce qu'il faut
-
-1. **Windows 10 ou 11.**
-2. **Un moteur de modèle.** Atelier est fait pour [Strata](https://github.com/Niko1221/Strata), qui sert le modèle
-   sur votre ordinateur. Suivez son mode d'emploi pour l'installer.
-3. **Un modèle.** Celui utilisé pendant la mise au point est une variante de Qwen4-35B-A3B, publiée par son auteur
-   sur Hugging Face : [SC117/Qwen4-35B-A3B-abliterated-UD-GGUF](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF)
-   (environ 20 Go, il faut une carte graphique de 24 Go pour cette taille). Le modèle n'est pas dans ce dépôt :
-   il appartient à son auteur et se télécharge chez lui, sous sa licence. Tout modèle que Strata sait servir convient.
-4. **Rust**, pour construire le programme : <https://rustup.rs>.
-
-## Installer
+Open PowerShell and paste:
 
 ```powershell
-git clone https://github.com/neuralartjourney/atelier.git
+irm https://raw.githubusercontent.com/neuralartjourney/atelier/main/installer.ps1 | iex
 ```
 
-```powershell
-cd atelier
-```
+The installer does three things, and tells you what it is doing in your language:
 
-```powershell
-cargo build --release
-```
+1. it downloads `atelier.exe` from the [latest release](https://github.com/neuralartjourney/atelier/releases/latest),
+   checks its checksum, and adds an "Atelier" shortcut to the Start menu;
+2. it looks for [Strata](https://github.com/Niko1221/Strata), the engine that runs the model on your graphics card,
+   and offers to run Strata's official installer if it is missing;
+3. it lists the models Strata has installed and connects Atelier to the one you choose.
 
-Le programme est alors dans `target\release\atelier.exe`.
+Nothing is installed outside your user account, and no administrator rights are needed. The program is not signed:
+Windows may show a warning the first time you open it.
 
-Dites ensuite à Atelier où se trouve le réglage de votre moteur. Créez le fichier
-`%USERPROFILE%\.atelier\settings.json` avec le chemin du réglage que Strata a écrit pour votre modèle :
+If Strata has no model yet, the installer tells you: open a new terminal, type `strata launch`, let Strata guide
+you through downloading a model, then run the installer again.
+
+### What you need
+
+- **Windows 10 or 11.**
+- **A graphics card that Strata supports** (recent NVIDIA or AMD cards; see Strata's guide for the list and the
+  memory each model needs).
+- **A model.** Any model Strata can serve will do. The one used while Atelier was being built is a variant of
+  Qwen4-35B-A3B published by its author on Hugging Face:
+  [SC117/Qwen4-35B-A3B-abliterated-UD-GGUF](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF)
+  (about 20 GB; it needs a 24 GB card at that size). Models are not part of this repository: they belong to their
+  authors and are downloaded from them, under their own licenses.
+
+### By hand
+
+Download `atelier.exe` from the [releases](https://github.com/neuralartjourney/atelier/releases/latest), or build
+it (`cargo build --release`, with [Rust](https://rustup.rs)). Then tell Atelier where the engine's settings are,
+in `%USERPROFILE%\.atelier\settings.json`:
 
 ```json
 {
-  "strata_config": "C:\\chemin\\vers\\strata-mon-modele.json"
+  "strata_config": "C:\\path\\to\\strata-my-model.json"
 }
 ```
 
-Atelier y lit le port, le nom du modèle, le niveau de réflexion et l'endroit où se trouve le moteur.
+`strata models list --installed` shows the settings file of each installed model.
 
-## Lancer
+## Use
 
-1. Ouvrir `atelier.exe`. Inutile de lancer le moteur avant : Atelier le fait.
-2. Choisir le dossier sur lequel travailler : « Changer de dossier… » à droite. Il est retenu pour la fois suivante.
-3. Écrire la demande en bas, puis Entrée. Si le modèle se charge encore, elle part dès qu'il est prêt.
+1. Open Atelier. There is no need to start the engine first.
+2. Choose the folder to work on (the button on the right). It is remembered for next time.
+3. Type your request at the bottom, then Enter. If the model is still loading, the request leaves as soon as it
+   is ready (loading takes from a few dozen seconds to three minutes).
 
-Le chargement du modèle prend de quelques dizaines de secondes à trois minutes.
+Escape interrupts the work in progress, or answers "No" to an approval request. Typing `/` shows the commands;
+`/aide` lists them all. `atelier --terminal` opens the same assistant as text in a terminal, and
+`atelier -p "your request"` answers and exits, for scripts.
 
-## La fenêtre
-
-- **À gauche** : « Nouvelle conversation », les conversations enregistrées du dossier, les autres dossiers déjà
-  utilisés, et tout en bas l'état du moteur avec son bouton.
-- **Au centre** : la discussion. Les réponses, la réflexion du modèle, ses actions et les fichiers modifiés.
-  Quand votre accord est demandé, une carte apparaît au-dessus de la zone de saisie avec « Oui » et « Non ».
-- **En bas** : la zone de saisie (Entrée envoie, Maj+Entrée va à la ligne, « / » montre les commandes, « + » joint
-  une image), puis le niveau de réflexion et le mode d'accord.
-- **À droite** : le dossier de travail, les fichiers de consignes, le moteur, la mémoire du modèle utilisée,
-  les étapes du travail en cours et les fichiers modifiés.
-
-Échap interrompt le travail en cours, ou répond « Non » à une demande d'accord.
-
-`atelier --terminal` ouvre le même assistant en mode texte dans un terminal.
-
-## Le moteur du modèle
-
-- Si un moteur tourne déjà, Atelier s'y branche, n'en lance pas un second et ne l'arrête pas en se fermant.
-- Si un programme de votre liste « busy_processes » est ouvert (un jeu, par exemple), le moteur n'est pas lancé :
-  fermez-le, puis `/demarrer`.
-- `/arreter` libère la carte graphique sans fermer Atelier ; `/demarrer` relance le moteur ; `/etat` dit où il en est.
-- Si Atelier est fermé brutalement, Windows arrête quand même le moteur.
-- `--no-engine` : ne rien lancer, se brancher seulement sur un serveur déjà là
-  (`atelier --no-engine --base-url http://127.0.0.1:8181`). Le serveur doit répondre à `/health` et à
-  `/v1/chat/completions`.
-
-Ce que le moteur écrit pendant son démarrage est gardé dans `%USERPROFILE%\.atelier\moteur.log`.
-
-## Ce que l'assistant sait faire
-
-- lire, créer et modifier des fichiers ;
-- chercher des fichiers et du texte dans un projet ;
-- lancer des commandes PowerShell (construire, tester, git) ;
-- tenir une liste d'étapes, confier une exploration à un assistant secondaire ;
-- lire une page web dont il connaît l'adresse ;
-- regarder une image : écrire son chemin dans le message.
-
-## Votre accord
-
-| Mode | Ce que l'assistant fait sans demander |
+| Approval mode | What the assistant does without asking |
 |---|---|
-| accord demandé | lire et chercher |
-| modifications acceptées | en plus, modifier les fichiers du dossier de travail |
-| plan (lecture seule) | rien d'autre que lire : il propose un plan |
-| sans question | ce qui est permis d'avance ; le reste est refusé sans vous déranger |
-| tout autorisé | tout (option `--dangerously-skip-permissions`, à vos risques) |
+| approval asked | read and search |
+| edits accepted | also edit the files of the working folder |
+| plan (read only) | nothing but read: it proposes a plan |
+| no questions | what was allowed in advance; the rest is refused without disturbing you |
+| everything allowed | everything (`--dangerously-skip-permissions`, at your own risk) |
 
-## Commandes
+## Languages
 
-`/aide` les liste. Les principales : `/nouveau`, `/reprendre`, `/compacter`, `/effort off|low|high|xhigh`,
-`/mode`, `/contexte`, `/annuler`, `/etat`, `/demarrer`, `/arreter`, `/dossier`, `/quitter`.
+The interface takes the language of Windows. To choose another one: `/langue en` in the app, `--lang en` on the
+command line, or `"language": "en"` in the settings.
 
-Raccourcis : `!commande` lance vous-même une commande ; `# consigne` la note dans `ATELIER.md` pour les prochaines
-conversations.
+French is written in the code; every other language is a dictionary "French text → translation" in `langues/`.
+To add or fix a language, copy `langues/gabarit.json` to `langues/xx.json` (or to
+`%USERPROFILE%\.atelier\langues\xx.json`, which needs no rebuild), fill in the translations, and check your file
+with `python outils/textes.py verifier`. A text without a translation falls back to English, then to French.
 
-## Limites et réglages
+The translations were written with the help of an AI model and have not all been reviewed by native speakers:
+corrections are welcome. The texts given to the model itself (its instructions, the descriptions of its tools) are
+in French or in English. Right-to-left scripts (Arabic, Hebrew) are not supported by the window yet.
 
-- une commande a 2 minutes par défaut et 10 minutes au plus ;
-- le modèle reçoit au plus 30000 caractères de la sortie d'une commande ; le reste est gardé dans un fichier ;
-- un fichier de plus de 262144 octets se lit par morceaux ; une lecture renvoie au plus 25000 jetons ;
-- la liste de fichiers s'arrête à 100, la recherche à 250 résultats (0 pour tous) ;
-- la conversation est résumée d'office quand elle approche de la mémoire du modèle
-  (mémoire − 20000 − 13000 jetons).
+## State of the project
 
-Réglages, dans `%USERPROFILE%\.atelier\settings.json` ou `.atelier\settings.json` dans un projet :
-`strata_config`, `base_url`, `model`, `effort`, `mode`, `max_tokens`, `permissions` (`allow` et `deny`, par exemple
-`"Shell(git status*)"`), `auto_engine`, `engine_command`, `engine_cwd`, `busy_processes`,
-`shell_default_timeout_ms`, `shell_max_timeout_ms`, `shell_output_max`, `autocompact_pct`.
+This is a first version, tried on one computer: Windows 11, an AMD graphics card, Strata 0.2.28 and a Qwen4 model.
+It has not been tried with other engines. Bug reports are welcome.
 
-La variable `ATELIER_STRATA_CONFIG` peut aussi désigner le réglage de Strata.
+## Details
 
-## Sans écran
+- The engine: if one is already running, Atelier connects to it, does not start a second one and does not stop it
+  when closing. `/arreter` frees the graphics card without closing the app, `/demarrer` starts the engine again,
+  `/etat` says where it stands. With `--no-engine`, Atelier only connects to a server that is already there
+  (`atelier --no-engine --base-url http://127.0.0.1:8181`); the server must answer `/health` and
+  `/v1/chat/completions`. If a program listed in `busy_processes` is open (a game, for instance), the engine is not
+  started. What the engine writes while starting is kept in `%USERPROFILE%\.atelier\moteur.log`.
+- Limits: a command has 2 minutes by default and 10 at most; the model receives at most 30000 characters of a
+  command's output (the rest is kept in a file); a file larger than 262144 bytes is read in pieces; the file list
+  stops at 100 and the search at 250 results; the conversation is summarized automatically when it nears the
+  model's memory.
+- Settings, in `%USERPROFILE%\.atelier\settings.json` or `.atelier\settings.json` in a project: `strata_config`,
+  `language`, `base_url`, `model`, `effort`, `mode`, `max_tokens`, `permissions` (`allow` and `deny`, for example
+  `"Shell(git status*)"`), `auto_engine`, `engine_command`, `engine_cwd`, `busy_processes`,
+  `shell_default_timeout_ms`, `shell_max_timeout_ms`, `shell_output_max`, `autocompact_pct`.
+- Data: conversations in `%USERPROFILE%\.atelier\sessions\`, full histories after a summary in `archives\`,
+  long command outputs in `sorties\`. Instructions read at the start of every conversation:
+  `%USERPROFILE%\.atelier\ATELIER.md`, then `ATELIER.md`, `AGENTS.md` and `CLAUDE.md` of the project.
+- Tests: `cargo test`. They use a fake server and a fake engine; the real engine is never started.
 
-`atelier -p "votre demande"` répond puis quitte (code 0, ou 1 en cas d'erreur).
-`--output-format json` ou `stream-json` donne une sortie lisible par un autre programme.
-`atelier --help` liste toutes les options.
+## License
 
-## Où sont rangées les données
-
-- conversations : `%USERPROFILE%\.atelier\sessions\`
-- historiques complets après un résumé : `%USERPROFILE%\.atelier\archives\`
-- sorties de commandes trop longues : `%USERPROFILE%\.atelier\sorties\`
-- consignes lues au début de chaque conversation : `%USERPROFILE%\.atelier\ATELIER.md`, puis `ATELIER.md`,
-  `AGENTS.md` et `CLAUDE.md` du projet.
-
-## Essais
-
-`cargo test` lance les essais automatiques. Ils utilisent un faux serveur et un faux moteur : le vrai moteur n'est
-jamais lancé. Deux essais ouvrent la fenêtre une ou deux secondes pour la photographier.
-
-## Licence
-
-Le code d'Atelier est sous licence MIT (voir `LICENSE`). Strata et les modèles ont leurs propres licences, chez
-leurs auteurs.
+Atelier's code is under the MIT license (see `LICENSE`). Strata and the models have their own licenses, with
+their authors.

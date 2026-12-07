@@ -1006,7 +1006,7 @@ impl App {
                 a.choix = (a.choix + 1) % nb;
                 None
             }
-            KeyCode::Char('1') | KeyCode::Char('o') | KeyCode::Char('O') => Some(Decision::Oui),
+            KeyCode::Char('1') | KeyCode::Char('o') | KeyCode::Char('O') | KeyCode::Char('y') | KeyCode::Char('Y') => Some(Decision::Oui),
             KeyCode::Char('2') if nb == 3 => Some(Decision::OuiToujours),
             KeyCode::Char('2') | KeyCode::Char('3') | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => Some(Decision::Non),
             KeyCode::Enter => Some(if a.choix == 0 {

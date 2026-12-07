@@ -1,0 +1,135 @@
+# Atelier
+
+**Un assistant de programmation local, dans sa propre fenêtre, branché sur votre propre modèle. Rien ne sort de
+votre ordinateur.**
+
+[English](README.md)
+
+Atelier est une application pour Windows, écrite en Rust. Vous choisissez un dossier, vous écrivez ce que vous
+voulez, et un modèle qui tourne sur votre carte graphique lit, modifie et lance votre code. Chaque modification de
+fichier est montrée en rouge et vert, et tout ce qui écrit un fichier, lance une commande ou va sur le web demande
+d'abord votre accord.
+
+![La fenêtre d'Atelier](docs/apercu.fr.png)
+
+- **Local.** Le modèle tourne chez vous, vos conversations restent sur votre disque. Rien ne sort, sauf quand le
+  modèle demande à lire une page web et que vous dites oui.
+- **Autonome.** À l'ouverture, Atelier lance lui-même le moteur du modèle ; à la fermeture, il l'arrête et rend la
+  carte graphique.
+- **Sous votre contrôle.** Lire est libre ; écrire, lancer une commande ou aller sur le web demande votre accord.
+  Avant chaque écriture l'ancien contenu est gardé, et `/annuler` le remet.
+- **Dans votre langue.** L'interface suit la langue de Windows : français, anglais, espagnol, portugais, italien,
+  allemand, néerlandais, polonais, russe, ukrainien, turc, chinois, japonais et coréen. Ajouter une langue, c'est
+  un fichier JSON (voir [Les langues](#les-langues)).
+
+## Installer
+
+Ouvrez PowerShell et collez :
+
+```powershell
+irm https://raw.githubusercontent.com/neuralartjourney/atelier/main/installer.ps1 | iex
+```
+
+L'installateur fait trois choses, et dit ce qu'il fait dans votre langue :
+
+1. il télécharge `atelier.exe` depuis la [dernière version](https://github.com/neuralartjourney/atelier/releases/latest),
+   vérifie son empreinte et ajoute un raccourci « Atelier » au menu Démarrer ;
+2. il cherche [Strata](https://github.com/Niko1221/Strata), le moteur qui fait tourner le modèle sur votre carte
+   graphique, et propose de lancer l'installateur officiel de Strata s'il manque ;
+3. il liste les modèles que Strata a installés et branche Atelier sur celui que vous choisissez.
+
+Rien n'est installé en dehors de votre compte, et aucun droit d'administrateur n'est demandé. Le programme n'est
+pas signé : Windows peut afficher un avertissement à la première ouverture.
+
+Si Strata n'a pas encore de modèle, l'installateur vous le dit : ouvrez un nouveau terminal, tapez `strata launch`,
+laissez Strata vous guider pour télécharger un modèle, puis relancez l'installateur.
+
+### Ce qu'il faut
+
+- **Windows 10 ou 11.**
+- **Une carte graphique que Strata sait utiliser** (cartes NVIDIA ou AMD récentes ; le mode d'emploi de Strata en
+  donne la liste et la mémoire qu'il faut pour chaque modèle).
+- **Un modèle.** Tout modèle que Strata sait servir convient. Celui utilisé pendant la mise au point d'Atelier est
+  une variante de Qwen4-35B-A3B publiée par son auteur sur Hugging Face :
+  [SC117/Qwen4-35B-A3B-abliterated-UD-GGUF](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF)
+  (environ 20 Go ; il faut une carte de 24 Go pour cette taille). Les modèles ne sont pas dans ce dépôt : ils
+  appartiennent à leurs auteurs et se téléchargent chez eux, sous leur propre licence.
+
+### À la main
+
+Téléchargez `atelier.exe` dans les [versions](https://github.com/neuralartjourney/atelier/releases/latest), ou
+construisez-le (`cargo build --release`, avec [Rust](https://rustup.rs)). Dites ensuite à Atelier où se trouve le
+réglage du moteur, dans `%USERPROFILE%\.atelier\settings.json` :
+
+```json
+{
+  "strata_config": "C:\\chemin\\vers\\strata-mon-modele.json"
+}
+```
+
+`strata models list --installed` montre le fichier de réglage de chaque modèle installé.
+
+## Utiliser
+
+1. Ouvrir Atelier. Inutile de lancer le moteur avant.
+2. Choisir le dossier sur lequel travailler : « Changer de dossier… » à droite. Il est retenu pour la fois suivante.
+3. Écrire la demande en bas, puis Entrée. Si le modèle se charge encore, elle part dès qu'il est prêt (le
+   chargement prend de quelques dizaines de secondes à trois minutes).
+
+Échap interrompt le travail en cours, ou répond « Non » à une demande d'accord. Taper `/` montre les commandes ;
+`/aide` les liste toutes. `atelier --terminal` ouvre le même assistant en mode texte dans un terminal, et
+`atelier -p "votre demande"` répond puis quitte, pour les scripts.
+
+| Mode d'accord | Ce que l'assistant fait sans demander |
+|---|---|
+| accord demandé | lire et chercher |
+| modifications acceptées | en plus, modifier les fichiers du dossier de travail |
+| plan (lecture seule) | rien d'autre que lire : il propose un plan |
+| sans question | ce qui est permis d'avance ; le reste est refusé sans vous déranger |
+| tout autorisé | tout (`--dangerously-skip-permissions`, à vos risques) |
+
+## Les langues
+
+L'interface prend la langue de Windows. Pour en choisir une autre : `/langue en` dans l'appli, `--lang en` au
+lancement, ou `"language": "en"` dans les réglages.
+
+Le français est écrit dans le code ; chaque autre langue est un dictionnaire « texte français → traduction » dans
+`langues/`. Pour ajouter ou corriger une langue, copiez `langues/gabarit.json` en `langues/xx.json` (ou en
+`%USERPROFILE%\.atelier\langues\xx.json`, sans rien reconstruire), remplissez les traductions, et vérifiez votre
+fichier avec `python outils/textes.py verifier`. Un texte sans traduction retombe sur l'anglais, puis sur le français.
+
+Les traductions ont été écrites avec l'aide d'un modèle d'IA et n'ont pas toutes été relues par des personnes dont
+c'est la langue : les corrections sont les bienvenues. Les textes donnés au modèle lui-même (ses consignes, la
+description de ses outils) sont en français ou en anglais. Les écritures de droite à gauche (arabe, hébreu) ne sont
+pas encore gérées par la fenêtre.
+
+## État du projet
+
+C'est une première version, essayée sur un seul ordinateur : Windows 11, une carte graphique AMD, Strata 0.2.28 et
+un modèle Qwen4. Elle n'a pas été essayée avec d'autres moteurs. Les signalements de défauts sont les bienvenus.
+
+## Détails
+
+- Le moteur : si un moteur tourne déjà, Atelier s'y branche, n'en lance pas un second et ne l'arrête pas en se
+  fermant. `/arreter` libère la carte graphique sans fermer l'appli, `/demarrer` relance le moteur, `/etat` dit où
+  il en est. Avec `--no-engine`, Atelier se branche seulement sur un serveur déjà là
+  (`atelier --no-engine --base-url http://127.0.0.1:8181`) ; le serveur doit répondre à `/health` et à
+  `/v1/chat/completions`. Si un programme de la liste `busy_processes` est ouvert (un jeu, par exemple), le moteur
+  n'est pas lancé. Ce que le moteur écrit pendant son démarrage est gardé dans `%USERPROFILE%\.atelier\moteur.log`.
+- Limites : une commande a 2 minutes par défaut et 10 au plus ; le modèle reçoit au plus 30000 caractères de la
+  sortie d'une commande (le reste est gardé dans un fichier) ; un fichier de plus de 262144 octets se lit par
+  morceaux ; la liste de fichiers s'arrête à 100 et la recherche à 250 résultats ; la conversation est résumée
+  d'office quand elle approche de la mémoire du modèle.
+- Réglages, dans `%USERPROFILE%\.atelier\settings.json` ou `.atelier\settings.json` dans un projet :
+  `strata_config`, `language`, `base_url`, `model`, `effort`, `mode`, `max_tokens`, `permissions` (`allow` et
+  `deny`, par exemple `"Shell(git status*)"`), `auto_engine`, `engine_command`, `engine_cwd`, `busy_processes`,
+  `shell_default_timeout_ms`, `shell_max_timeout_ms`, `shell_output_max`, `autocompact_pct`.
+- Données : conversations dans `%USERPROFILE%\.atelier\sessions\`, historiques complets après un résumé dans
+  `archives\`, sorties de commandes trop longues dans `sorties\`. Consignes lues au début de chaque conversation :
+  `%USERPROFILE%\.atelier\ATELIER.md`, puis `ATELIER.md`, `AGENTS.md` et `CLAUDE.md` du projet.
+- Essais : `cargo test`. Ils utilisent un faux serveur et un faux moteur ; le vrai moteur n'est jamais lancé.
+
+## Licence
+
+Le code d'Atelier est sous licence MIT (voir `LICENSE`). Strata et les modèles ont leurs propres licences, chez
+leurs auteurs.

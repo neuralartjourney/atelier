@@ -16,7 +16,7 @@ from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent.parent
 MARQUE = re.compile(r"\bt([nm]?)!\(\s*\"")
-TROU = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
+TROU = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 ECHAPPEMENTS = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "\\": "\\", '"': '"', "'": "'"}
 
 

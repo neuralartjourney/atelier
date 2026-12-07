@@ -16,6 +16,18 @@ pub const VARIABLE_LANGUE: &str = "ATELIER_LANG";
 const LIVREES: &[(&str, &str, &str)] = &[
     ("fr", "Français", "{}"),
     ("en", "English", include_str!("../langues/en.json")),
+    ("es", "Español", include_str!("../langues/es.json")),
+    ("pt", "Português", include_str!("../langues/pt.json")),
+    ("it", "Italiano", include_str!("../langues/it.json")),
+    ("de", "Deutsch", include_str!("../langues/de.json")),
+    ("nl", "Nederlands", include_str!("../langues/nl.json")),
+    ("pl", "Polski", include_str!("../langues/pl.json")),
+    ("ru", "Русский", include_str!("../langues/ru.json")),
+    ("uk", "Українська", include_str!("../langues/uk.json")),
+    ("tr", "Türkçe", include_str!("../langues/tr.json")),
+    ("zh", "Chinese / 中文", include_str!("../langues/zh.json")),
+    ("ja", "Japanese / 日本語", include_str!("../langues/ja.json")),
+    ("ko", "Korean / 한국어", include_str!("../langues/ko.json")),
 ];
 
 struct Etat {
