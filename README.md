@@ -155,6 +155,9 @@ It has not been tried with other engines. Bug reports are welcome.
   (`atelier --no-engine --base-url http://127.0.0.1:8181`); the server must answer `/health` and
   `/v1/chat/completions`. If a program listed in `busy_processes` is open (a game, for instance), the engine is not
   started. What the engine writes while starting is kept in `%USERPROFILE%\.atelier\moteur.log`.
+- Checkpoints: after 12 steps with tools in one request, the assistant stops, says what is done and what remains,
+  and asks whether to continue, so a long task can be steered. `"checkin_rounds": N` in `settings.json` changes the
+  number (0: never). You can also type while it works: your message is read between two steps.
 - Limits: a command has 2 minutes by default and 10 at most; the model receives at most 30000 characters of a
   command's output (the rest is kept in a file); a file larger than 262144 bytes is read in pieces; the file list
   stops at 100 and the search at 250 results; the conversation is summarized automatically when it nears the

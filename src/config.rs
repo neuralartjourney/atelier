@@ -17,6 +17,8 @@ pub fn strata_config_defaut() -> PathBuf {
 /// Temps laissé au moteur pour charger le modèle avant de déclarer un échec.
 pub const DELAI_MOTEUR_S: u64 = 600;
 pub const PORT_DEFAUT: u64 = 8181;
+/// Après 12 étapes avec des outils dans une même demande, l'assistant fait le point et rend la main.
+pub const POINT_ETAPE_DEFAUT: u32 = 12;
 pub const CONTEXTE_DEFAUT: u64 = 131_072;
 /// Les quatre niveaux de réflexion que le gabarit de Qwen4 accepte.
 pub const EFFORTS: [&str; 4] = ["off", "low", "high", "xhigh"];
@@ -71,6 +73,9 @@ pub struct Config {
     pub max_context: u64,
     pub max_tokens: Option<u64>,
     pub max_turns: u32,
+    /// Points d'étape : après ce nombre d'étapes avec des outils dans une même demande, l'assistant s'arrête, résume et
+    /// demande s'il continue (réglage « checkin_rounds » ; 0 : jamais).
+    pub point_etape: u32,
     pub cwd: PathBuf,
     pub extra_dirs: Vec<PathBuf>,
     pub strata_config: PathBuf,
@@ -213,6 +218,7 @@ impl Config {
             max_context: CONTEXTE_DEFAUT,
             max_tokens: None,
             max_turns: 200,
+            point_etape: POINT_ETAPE_DEFAUT,
             cwd,
             extra_dirs: Vec::new(),
             strata_config: strata_config_defaut(),
@@ -331,6 +337,9 @@ impl Config {
         }
         if let Some(n) = v.get("max_tokens").and_then(Value::as_u64) {
             self.max_tokens = Some(n);
+        }
+        if let Some(n) = v.get("checkin_rounds").and_then(Value::as_u64) {
+            self.point_etape = n.min(1000) as u32;
         }
         if let Some(n) = v.get("shell_default_timeout_ms").and_then(Value::as_u64).filter(|&n| n > 0) {
             self.shell_delai_defaut_ms = n;

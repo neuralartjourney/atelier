@@ -481,5 +481,7 @@
  "mettre la conversation en cours à la corbeille d'Atelier": "move the current conversation to Atelier's bin",
  "Cette conversation n'était pas encore enregistrée : il n'y a rien à mettre à la corbeille.": "This conversation was not saved yet: there is nothing to move to the bin.",
  "Conversation mise à la corbeille d'Atelier : {chemin}. Pour la récupérer, remettez ce fichier dans le dossier « sessions ».": "Conversation moved to Atelier's bin: {chemin}. To get it back, put this file back in the \"sessions\" folder.",
- "La conversation n'a pas pu être mise à la corbeille : {e}": "The conversation could not be moved to the bin: {e}"
+ "La conversation n'a pas pu être mise à la corbeille : {e}": "The conversation could not be moved to the bin: {e}",
+ "Point d'étape : l'assistant s'est arrêté pour faire le point. Répondez pour orienter la suite, ou écrivez « continue ».": "Checkpoint: the assistant stopped to take stock. Reply to steer what comes next, or type \"continue\".",
+ "Point d'étape : arrêtez-vous ici, sans appeler d'outil. En quelques lignes simples : ce qui est fait, ce qui reste à faire, et ce que la personne doit décider ou vérifier. Terminez par une question courte. Elle vous dira si vous continuez.": "Checkpoint: stop here, without calling any tool. In a few simple lines: what is done, what remains to do, and what the user needs to decide or check. End with a short question. They will tell you whether to continue."
 }

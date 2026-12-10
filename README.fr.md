@@ -162,6 +162,10 @@ un modèle Qwen4. Elle n'a pas été essayée avec d'autres moteurs. Les signale
   (`atelier --no-engine --base-url http://127.0.0.1:8181`) ; le serveur doit répondre à `/health` et à
   `/v1/chat/completions`. Si un programme de la liste `busy_processes` est ouvert (un jeu, par exemple), le moteur
   n'est pas lancé. Ce que le moteur écrit pendant son démarrage est gardé dans `%USERPROFILE%\.atelier\moteur.log`.
+- Points d'étape : après 12 étapes avec des outils dans une même demande, l'assistant s'arrête, dit ce qui est fait
+  et ce qui reste, et demande s'il continue : un long travail peut ainsi être orienté. `"checkin_rounds": N` dans
+  `settings.json` change ce nombre (0 : jamais). Vous pouvez aussi écrire pendant qu'il travaille : votre message est
+  lu entre deux étapes.
 - Limites : une commande a 2 minutes par défaut et 10 au plus ; le modèle reçoit au plus 30000 caractères de la
   sortie d'une commande (le reste est gardé dans un fichier) ; un fichier de plus de 262144 octets se lit par
   morceaux ; la liste de fichiers s'arrête à 100 et la recherche à 250 résultats ; la conversation est résumée

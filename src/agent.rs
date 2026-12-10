@@ -442,6 +442,9 @@ impl Agent {
         let principal = profondeur == 0;
         let mut relance_vide = false;
         let mut reessai_contexte = false;
+        // points d'étape : nombre d'étapes avec outils depuis le dernier point ; `pause` : la prochaine réponse est le point
+        let mut etapes = 0u32;
+        let mut pause = false;
         for _ in 0..self.cfg.max_turns {
             if self.annule() {
                 return Err(t!("Interrompu.").to_string());
@@ -449,7 +452,13 @@ impl Agent {
             if principal && self.contexte_presque_plein() {
                 self.compacter(messages, f, true)?;
             }
-            let corps = self.corps(messages, profondeur);
+            let mut corps = self.corps(messages, profondeur);
+            if pause {
+                // le point d'étape se fait sans outils : le modèle ne peut que résumer et rendre la main
+                if let Some(o) = corps.as_object_mut() {
+                    o.remove("tools");
+                }
+            }
             if principal {
                 f.emettre(Ev::Attente);
             }
@@ -504,6 +513,11 @@ impl Agent {
             }
             messages.push(message);
 
+            if pause && appels.is_empty() {
+                // le point d'étape est écrit : la main revient à la personne
+                f.emettre(Ev::Info(t!("Point d'étape : l'assistant s'est arrêté pour faire le point. Répondez pour orienter la suite, ou écrivez « continue ».").to_string()));
+                return Ok(rep.texte);
+            }
             if appels.is_empty() {
                 if rep.fin == "length" && principal {
                     f.emettre(Ev::Info(t!("La réponse a été coupée : la limite de longueur est atteinte. Écrivez « continue » pour la suite.").to_string()));
@@ -564,6 +578,16 @@ impl Agent {
             }
             if self.annule() {
                 return Err(t!("Interrompu.").to_string());
+            }
+            if principal && self.cfg.point_etape > 0 {
+                etapes += 1;
+                if etapes >= self.cfg.point_etape {
+                    etapes = 0;
+                    pause = true;
+                    messages.push(json!({"role": "user", "content": format!("{} {}", entete_rappel(), tm!(
+                        "Point d'étape : arrêtez-vous ici, sans appeler d'outil. En quelques lignes simples : ce qui est fait, ce qui reste à faire, et ce que la personne doit décider ou vérifier. Terminez par une question courte. Elle vous dira si vous continuez."
+                    ))}));
+                }
             }
         }
         Err(t!("Arrêt après {n} allers-retours avec le modèle (limite de sécurité). Écrivez « continue » pour poursuivre.", n = self.cfg.max_turns))

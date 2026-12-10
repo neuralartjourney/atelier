@@ -156,6 +156,34 @@ fn lit_un_fichier_puis_repond() {
 }
 
 #[test]
+fn point_d_etape_rend_la_main_apres_quelques_etapes() {
+    // Un modèle qui n'arrête jamais d'appeler des outils : au bout de 3 étapes (réglage checkin_rounds), Atelier lui
+    // demande de faire le point, sans outils, et rend la main à la personne.
+    let dossier = dossier_essai("point-etape");
+    std::fs::write(dossier.join("notes.txt"), "rien\n").unwrap();
+    let donnees = dossier.join(".donnees-atelier");
+    std::fs::create_dir_all(&donnees).unwrap();
+    std::fs::write(donnees.join("settings.json"), r#"{"checkin_rounds": 3}"#).unwrap();
+    let (adresse, recues) = faux_serveur(Arc::new(|_, demande| {
+        if demande.get("tools").is_some() {
+            appel("Read", json!({"file_path": "notes.txt"}))
+        } else {
+            reponse("Point : le fichier est lu, il reste à corriger. Je continue ?")
+        }
+    }));
+    let (code, sortie, erreurs) = lancer(&adresse, &dossier, &[], "Corrige tout le projet");
+    assert_eq!(code, 0, "erreurs : {erreurs}");
+    assert!(sortie.contains("Je continue ?"), "sortie : {sortie}");
+    let recues = recues.lock().unwrap();
+    assert_eq!(recues.len(), 4, "trois étapes avec outils, puis le point");
+    assert!(recues[..3].iter().all(|r| r.get("tools").is_some()));
+    assert!(recues[3].get("tools").is_none(), "le point d'étape se demande sans outils");
+    let consigne = dernier_role(&recues[3], "user").unwrap();
+    assert!(consigne["content"].as_str().unwrap().contains("Point d'étape"));
+    let _ = std::fs::remove_dir_all(&dossier);
+}
+
+#[test]
 fn ecriture_refusee_sans_accord_puis_permise() {
     let dossier = dossier_essai("ecriture");
     let scenario: Scenario = Arc::new(|numero, _| {
