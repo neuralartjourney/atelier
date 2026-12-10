@@ -28,11 +28,12 @@ pub use gui::ouvrir as ouvrir_fenetre;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Les commandes « / », avec leur explication.
-pub const COMMANDES: [(&str, &str); 21] = [
+pub const COMMANDES: [(&str, &str); 22] = [
     ("/aide", tn!("les commandes et les touches")),
     ("/nouveau", tn!("repartir d'une conversation vide")),
     ("/reprendre", tn!("rouvrir une conversation passée")),
     ("/rembobiner", tn!("revenir avant un de vos messages et repartir de là")),
+    ("/supprimer", tn!("mettre la conversation en cours à la corbeille d'Atelier")),
     ("/compacter", tn!("résumer la conversation pour libérer de la mémoire")),
     ("/effort", tn!("régler la réflexion : off, low, high ou xhigh")),
     ("/mode", tn!("changer ce que l'assistant peut faire sans demander")),
@@ -108,6 +109,8 @@ pub enum Cmd {
     Modele(Box<Config>),
     /// Revenir juste avant le `rang`-ième message de la personne (dont voici le texte).
     Rembobiner { rang: usize, texte: String },
+    /// Mettre une conversation enregistrée à la corbeille (None : celle en cours).
+    Supprimer(Option<PathBuf>),
     Annuler,
     Quitter,
 }
@@ -195,6 +198,23 @@ fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>) {
                 }
                 None => f.emettre(Ev::Erreur(t!("Ce message n'a pas été retrouvé dans la conversation : rien n'a changé.").to_string())),
             },
+            Cmd::Supprimer(fichier) => {
+                let fichier = fichier.unwrap_or_else(|| agent.session.fichier.clone());
+                let en_cours = fichier == agent.session.fichier;
+                if en_cours {
+                    // la conversation affichée part à la corbeille : on repart d'une conversation vide
+                    agent.effacer();
+                    f.emettre(Ev::Efface);
+                }
+                if !fichier.is_file() {
+                    f.emettre(Ev::Info(t!("Cette conversation n'était pas encore enregistrée : il n'y a rien à mettre à la corbeille.").to_string()));
+                } else {
+                    match session::mettre_a_la_corbeille(&fichier) {
+                        Ok(c) => f.emettre(Ev::Info(t!("Conversation mise à la corbeille d'Atelier : {chemin}. Pour la récupérer, remettez ce fichier dans le dossier « sessions ».", chemin = c.display()))),
+                        Err(e) => f.emettre(Ev::Erreur(t!("La conversation n'a pas pu être mise à la corbeille : {e}", e = e))),
+                    }
+                }
+            }
             Cmd::Annuler => match tools::annuler_derniere(&mut agent.etat) {
                 Ok(chemin) => f.emettre(Ev::Info(t!("Modification défaite : {chemin} est revenu à son état d'avant.", chemin = chemin.display()))),
                 Err(e) => f.emettre(Ev::Erreur(e)),
@@ -988,6 +1008,11 @@ impl App {
             }
             "/modele" | "/model" => self.choisir_modele(reste),
             "/rembobiner" | "/rewind" | "/revenir" => self.rembobiner(reste),
+            "/supprimer" | "/delete" => {
+                if self.libre() {
+                    let _ = self.tx_cmd.send(Cmd::Supprimer(None));
+                }
+            }
             "/quitter" | "/exit" | "/quit" | "/q" => self.quitter = true,
             _ => self.info(t!("Commande inconnue : {nom}. Tapez /aide pour la liste.", nom = nom)),
         }

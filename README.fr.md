@@ -21,6 +21,8 @@ d'abord votre accord.
 - **Revenir en arrière, changer de modèle.** « ↶ revenir ici » sous un de vos messages (ou `/rembobiner`) ramène la
   conversation juste avant lui et le remet dans la zone de saisie ; la version complète reste dans la liste. La
   liste des modèles en bas (ou `/modele`) passe à un autre modèle installé dans Strata, en gardant la conversation.
+  Un clic droit sur une conversation de la liste (ou `/supprimer`) la met à la corbeille d'Atelier
+  (`.atelier\corbeille`), d'où on peut la remettre.
 - **Dans votre langue.** L'interface suit la langue de Windows : français, anglais, espagnol, portugais, italien,
   allemand, néerlandais, polonais, russe, ukrainien, turc, chinois, japonais et coréen. Ajouter une langue, c'est
   un fichier JSON (voir [Les langues](#les-langues)).

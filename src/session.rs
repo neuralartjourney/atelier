@@ -125,6 +125,22 @@ pub fn lister(dossier_travail: &Path) -> Vec<Resume> {
     liste
 }
 
+/// Met une conversation à la corbeille d'Atelier (`.atelier\corbeille\<dossier>\`) : rien n'est détruit, on peut la
+/// remettre dans `sessions` à la main. Renvoie son nouvel emplacement.
+pub fn mettre_a_la_corbeille(fichier: &Path) -> std::io::Result<PathBuf> {
+    let dossier = fichier.parent().and_then(|p| p.file_name()).map(|n| n.to_os_string()).unwrap_or_default();
+    let corbeille = dossier_appli().join("corbeille").join(dossier);
+    std::fs::create_dir_all(&corbeille)?;
+    let nom = fichier.file_name().ok_or_else(|| std::io::Error::other("chemin sans nom de fichier"))?;
+    let mut cible = corbeille.join(nom);
+    if cible.exists() {
+        let stem = fichier.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        cible = corbeille.join(format!("{stem}-{}.jsonl", horodatage()));
+    }
+    std::fs::rename(fichier, &cible)?;
+    Ok(cible)
+}
+
 pub fn age(quand: SystemTime) -> String {
     let s = SystemTime::now().duration_since(quand).map(|d| d.as_secs()).unwrap_or(0);
     match s {

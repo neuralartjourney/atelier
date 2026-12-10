@@ -35,6 +35,8 @@ enum Action {
     Envoyer,
     Commande(String),
     Reprendre(PathBuf),
+    /// Mettre cette conversation à la corbeille d'Atelier.
+    Supprimer(PathBuf),
     Accord(Decision),
     Interrompre,
     Effort(String),
@@ -455,11 +457,20 @@ impl Fenetre {
             for r in &self.conversations {
                 let actif = titre_en_cours.as_deref().is_some_and(|t| !r.titre.is_empty() && t.starts_with(r.titre.trim_end()));
                 let titre = if r.titre.is_empty() { t!("(sans titre)") } else { r.titre.as_str() };
-                let rep = rangee(ui, actif, RichText::new(titre).size(13.5))
-                    .on_hover_text(t!("{age} · {n} messages", age = session::age(r.quand), n = r.messages));
+                let rep = rangee(ui, actif, RichText::new(titre).size(13.5)).on_hover_text(t!(
+                    "{age} · {n} messages · clic droit pour la supprimer",
+                    age = session::age(r.quand),
+                    n = r.messages
+                ));
                 if rep.clicked() && !actif {
                     actions.push(Action::Reprendre(r.fichier.clone()));
                 }
+                rep.context_menu(|ui| {
+                    if ui.button(t!("Mettre à la corbeille")).clicked() {
+                        actions.push(Action::Supprimer(r.fichier.clone()));
+                        ui.close_menu();
+                    }
+                });
             }
             if !self.dossiers.is_empty() {
                 titre_section(ui, t!("Autres dossiers"));
@@ -986,6 +997,12 @@ impl Fenetre {
             Action::Reprendre(fichier) => {
                 if self.app.libre() {
                     let _ = self.app.tx_cmd.send(Cmd::Reprendre(fichier));
+                }
+            }
+            Action::Supprimer(fichier) => {
+                if self.app.libre() {
+                    let _ = self.app.tx_cmd.send(Cmd::Supprimer(Some(fichier)));
+                    self.listes_lues = None;   // la liste se relit tout de suite
                 }
             }
             Action::Accord(d) => {

@@ -475,5 +475,11 @@
  "{nom} est déjà en service.": "{nom} is already in use.",
  "Le moteur en service n'a pas été lancé par Atelier (il vient de Strata) : fermez la fenêtre de Strata, puis refaites /modele.": "The running engine was not started by Atelier (it comes from Strata): close the Strata window, then run /model again.",
  "Passage à {nom} : arrêt de l'ancien modèle, puis chargement du nouveau. La conversation continue telle quelle.": "Switching to {nom}: stopping the old model, then loading the new one. The conversation continues as it is.",
- "Modèle choisi : {nom}. La conversation continue telle quelle.": "Model chosen: {nom}. The conversation continues as it is."
+ "Modèle choisi : {nom}. La conversation continue telle quelle.": "Model chosen: {nom}. The conversation continues as it is.",
+ "{age} · {n} messages · clic droit pour la supprimer": "{age} · {n} messages · right-click to delete it",
+ "Mettre à la corbeille": "Move to the bin",
+ "mettre la conversation en cours à la corbeille d'Atelier": "move the current conversation to Atelier's bin",
+ "Cette conversation n'était pas encore enregistrée : il n'y a rien à mettre à la corbeille.": "This conversation was not saved yet: there is nothing to move to the bin.",
+ "Conversation mise à la corbeille d'Atelier : {chemin}. Pour la récupérer, remettez ce fichier dans le dossier « sessions ».": "Conversation moved to Atelier's bin: {chemin}. To get it back, put this file back in the \"sessions\" folder.",
+ "La conversation n'a pas pu être mise à la corbeille : {e}": "The conversation could not be moved to the bin: {e}"
 }

@@ -45,6 +45,26 @@ fn un_message_ecrit_pendant_le_travail_entre_dans_la_conversation() {
 }
 
 #[test]
+fn une_conversation_supprimee_part_a_la_corbeille_sans_rien_detruire() {
+    let dossier = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("essais").join("corbeille");
+    let _ = std::fs::remove_dir_all(&dossier);
+    std::env::set_var("ATELIER_HOME", &dossier);
+    let s = Session::nouvelle(std::path::Path::new("C:/projet-essai"));
+    s.sauver(&[json!({"role": "user", "content": "Bonjour"})]);
+    assert!(s.fichier.is_file());
+    let c1 = session::mettre_a_la_corbeille(&s.fichier).unwrap();
+    assert!(!s.fichier.exists(), "la conversation n'est plus dans la liste");
+    assert_eq!(session::charger(&c1).map(|m| m.len()), Some(1), "elle est intacte dans la corbeille");
+    // (les essais tournent ensemble et changent ATELIER_HOME chacun : on vérifie le dossier « corbeille », pas sa racine)
+    assert!(c1.components().any(|c| c.as_os_str() == "corbeille"));
+    // une deuxième du même nom ne remplace pas la première
+    s.sauver(&[json!({"role": "user", "content": "Encore"})]);
+    let c2 = session::mettre_a_la_corbeille(&s.fichier).unwrap();
+    assert_ne!(c1, c2);
+    assert!(c1.is_file() && c2.is_file());
+}
+
+#[test]
 fn rembobiner_coupe_avant_le_message_et_garde_une_copie_complete() {
     let dossier = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("essais").join("rembobiner");
     let _ = std::fs::remove_dir_all(&dossier);
