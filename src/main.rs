@@ -15,6 +15,7 @@ mod session;
 mod shot;
 mod tools;
 mod ui;
+mod voix;
 
 use agent::{Agent, Demande, Ev, Facade};
 use clap::Parser;

@@ -116,7 +116,8 @@ fn serveur_en_demarrage(port: &str) -> bool {
         return false;
     }
     let mut c = Command::new("powershell");
-    c.args(["-NoProfile", "-Command", "(Get-CimInstance Win32_Process -Filter \"Name='strata-host.exe'\").CommandLine"])
+    // strata-host.exe (Strata avec .venv) ou python.exe (Strata Terminal) : c'est « serve\server.py » qui compte
+    c.args(["-NoProfile", "-Command", "(Get-CimInstance Win32_Process -Filter \"Name='strata-host.exe' OR Name='python.exe' OR Name='pythonw.exe'\").CommandLine"])
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     sans_fenetre(&mut c);

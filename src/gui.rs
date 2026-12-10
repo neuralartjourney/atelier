@@ -46,6 +46,8 @@ enum Action {
     Montrer(String),
     Completer(String),
     Exemple(String),
+    /// Le bouton micro (ou F2) : commencer ou finir une dictée.
+    Dictee,
 }
 
 pub struct Fenetre {
@@ -60,6 +62,9 @@ pub struct Fenetre {
     listes_lues: Option<Instant>,
     choix_menu: usize,
     focus_voulu: bool,
+    dictee: crate::voix::Dictee,
+    /// Le texte qui était déjà dans la zone de saisie quand la dictée a commencé.
+    avant_dictee: String,
 }
 
 fn milliers(n: u64) -> String {
@@ -70,6 +75,43 @@ fn milliers(n: u64) -> String {
     } else {
         n.to_string()
     }
+}
+
+/// Le bouton de la dictée : un micro dessiné (gris au repos, sur un rond rouge pendant l'écoute, jaune pendant la reconnaissance).
+fn bouton_micro(ui: &mut egui::Ui, etat: &crate::voix::Etat) -> egui::Response {
+    let (rect, rep) = ui.allocate_exact_size(egui::vec2(26.0, 28.0), egui::Sense::click());
+    let p = ui.painter();
+    let c = rect.center();
+    let couleur = match etat {
+        crate::voix::Etat::Enregistre(_) => {
+            p.circle_filled(c, 13.0, ROUGE);
+            Color32::WHITE
+        }
+        crate::voix::Etat::Reconnait(_) => JAUNE,
+        crate::voix::Etat::Pret => {
+            if rep.hovered() {
+                TEXTE
+            } else {
+                GRIS
+            }
+        }
+    };
+    let trait_ = egui::Stroke::new(1.6, couleur);
+    // la tête du micro
+    p.rect_filled(egui::Rect::from_center_size(c + egui::vec2(0.0, -3.5), egui::vec2(7.0, 12.0)), egui::CornerRadius::same(4), couleur);
+    // l'arceau
+    let centre = c + egui::vec2(0.0, -1.5);
+    let arc: Vec<egui::Pos2> = (0..=12)
+        .map(|i| {
+            let a = std::f32::consts::PI * i as f32 / 12.0;
+            centre + egui::vec2(6.5 * a.cos(), 6.5 * a.sin())
+        })
+        .collect();
+    p.add(egui::Shape::line(arc, trait_));
+    // le pied
+    p.line_segment([c + egui::vec2(0.0, 5.0), c + egui::vec2(0.0, 8.5)], trait_);
+    p.line_segment([c + egui::vec2(-4.0, 8.5), c + egui::vec2(4.0, 8.5)], trait_);
+    rep
 }
 
 fn duree(depuis: &Instant) -> String {
@@ -386,6 +428,8 @@ impl Fenetre {
             listes_lues: None,
             choix_menu: 0,
             focus_voulu: true,
+            dictee: crate::voix::Dictee::nouvelle(),
+            avant_dictee: String::new(),
         }
     }
 
@@ -835,12 +879,40 @@ impl Fenetre {
                     });
                 }
 
+                // la dictée en cours
+                match self.dictee.etat {
+                    crate::voix::Etat::Enregistre(debut) => {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                            let battement = (debut.elapsed().as_millis() / 500) % 2 == 0;
+                            ui.painter().circle_filled(r.center(), if battement { 5.5 } else { 4.0 }, ROUGE);
+                            ui.label(RichText::new(t!("Je vous écoute… {s} s", s = debut.elapsed().as_secs())).size(13.5).color(TEXTE));
+                            ui.label(petit(t!("micro ou F2 pour finir · Échap pour annuler"), GRIS));
+                        });
+                    }
+                    crate::voix::Etat::Reconnait(debut) => {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(14.0).color(JAUNE));
+                            ui.label(RichText::new(t!("Reconnaissance de la voix… {s} s", s = debut.elapsed().as_secs())).size(13.5).color(TEXTE));
+                        });
+                    }
+                    crate::voix::Etat::Pret => {}
+                }
+
                 // la zone de saisie
                 egui::Frame::new().fill(CARTE).stroke(egui::Stroke::new(1.0, BORD)).corner_radius(12).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         if ui.add(egui::Button::new(RichText::new("+").size(18.0).color(GRIS)).frame(false)).on_hover_text(t!("Joindre des fichiers (on peut aussi les déposer dans la fenêtre)")).clicked() {
                             actions.push(Action::JoindreImage);
+                        }
+                        let bulle = match self.dictee.etat {
+                            crate::voix::Etat::Pret => t!("Dicter (F2) : parlez, puis cliquez à nouveau"),
+                            crate::voix::Etat::Enregistre(_) => t!("Finir la dictée (F2) · Échap pour l'annuler"),
+                            crate::voix::Etat::Reconnait(_) => t!("Reconnaissance de la voix…"),
+                        };
+                        if bouton_micro(ui, &self.dictee.etat).on_hover_text(bulle).clicked() {
+                            actions.push(Action::Dictee);
                         }
                         let invite = if self.app.accord.is_some() {
                             t!("Répondez d'abord à la demande d'accord ci-dessus")
@@ -1023,6 +1095,20 @@ impl Fenetre {
                     self.appliquer(ctx, Action::Commande(format!("/dossier {}", d.display())));
                 }
             }
+            Action::Dictee => {
+                let commence = !self.dictee.active();
+                match self.dictee.basculer(&self.app.cfg) {
+                    Ok(()) => {
+                        if commence && self.dictee.active() {
+                            self.avant_dictee = self.texte.clone();
+                            if !self.avant_dictee.is_empty() && !self.avant_dictee.ends_with(char::is_whitespace) {
+                                self.avant_dictee.push(' ');
+                            }
+                        }
+                    }
+                    Err(e) => self.app.note = Some((e, Instant::now())),
+                }
+            }
             Action::JoindreImage => {
                 if let Some(fichiers) = rfd::FileDialog::new().set_title(t!("Fichiers à joindre")).set_directory(&self.app.cfg.cwd).pick_files() {
                     self.joindre(fichiers);
@@ -1125,9 +1211,31 @@ impl eframe::App for Fenetre {
                 });
             });
         }
+        // le texte dicté s'écrit pendant qu'on parle, au bout de ce qui était déjà écrit
+        if let Some(ev) = self.dictee.relever() {
+            match ev {
+                crate::voix::Evenement::Partiel(t) => {
+                    self.texte = format!("{}{}", self.avant_dictee, t);
+                }
+                crate::voix::Evenement::Final(Ok(t)) => {
+                    self.texte = format!("{}{}", self.avant_dictee, t);
+                    self.focus_voulu = true;
+                }
+                crate::voix::Evenement::Final(Err(e)) => {
+                    self.texte = self.avant_dictee.trim_end().to_string();
+                    self.app.note = Some((e, Instant::now()));
+                }
+            }
+        }
         let mut actions: Vec<Action> = Vec::new();
+        if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
+            actions.push(Action::Dictee);
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.app.accord.is_some() {
+            if self.dictee.active() {
+                self.dictee.annuler();
+                self.texte = self.avant_dictee.trim_end().to_string();
+            } else if self.app.accord.is_some() {
                 actions.push(Action::Accord(Decision::Non));
             } else if self.app.occupe {
                 actions.push(Action::Interrompre);
@@ -1154,7 +1262,7 @@ impl eframe::App for Fenetre {
             self.appliquer(ctx, a);
         }
         self.image_de_controle(ctx);
-        let attente = if self.app.occupe || self.app.en_demarrage() { 80 } else { 300 };
+        let attente = if self.app.occupe || self.app.en_demarrage() || self.dictee.active() { 80 } else { 300 };
         ctx.request_repaint_after(Duration::from_millis(attente));
     }
 }

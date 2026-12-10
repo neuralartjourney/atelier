@@ -118,6 +118,24 @@ réglage du moteur, dans `%USERPROFILE%\.atelier\settings.json` :
 | sans question | ce qui est permis d'avance ; le reste est refusé sans vous déranger |
 | tout autorisé | tout (`--dangerously-skip-permissions`, à vos risques) |
 
+## La dictée (facultatif)
+
+Cliquez sur le micro à côté du « + », sous la zone de saisie, ou appuyez sur F2, et parlez : le texte s'écrit dans la
+zone de saisie pendant que vous parlez, à la suite de ce qui y était déjà. Un nouveau clic (ou F2) termine ; Échap
+annule et laisse ce que vous aviez tapé. La reconnaissance se fait sur votre ordinateur, par le processeur (la carte
+graphique reste au modèle) ; rien n'est envoyé nulle part. Sous Windows seulement pour l'instant.
+
+Il faut deux fichiers de whisper.cpp, qui ne font pas partie d'Atelier. Mettez-les dans `%USERPROFILE%\.atelier\voix\` :
+
+- `parakeet-cli.exe` (avec les DLL qui l'accompagnent), dans `whisper-bin-x64.zip` des
+  [versions de whisper.cpp](https://github.com/ggml-org/whisper.cpp/releases) (b5907 ou plus récente) ;
+- le modèle `ggml-parakeet-tdt-0.6b-v3-q8_0.bin` (638 Mo, licence MIT) sur
+  [ggml-org/parakeet-GGUF](https://huggingface.co/ggml-org/parakeet-GGUF). Il reconnaît seul le français, l'anglais
+  et d'autres langues européennes.
+
+`whisper-cli.exe` avec un modèle Whisper marche aussi, plus lentement. Les réglages `voice_exe`, `voice_model` et
+`voice_language` (Whisper seulement : `fr`, `en`… ou `auto`) permettent de les mettre ailleurs.
+
 ## Voir et utiliser l'écran (facultatif, expérimental)
 
 Atelier peut laisser le modèle regarder votre écran et se servir de la souris et du clavier, pour ce qui ne se

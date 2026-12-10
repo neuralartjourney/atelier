@@ -101,6 +101,12 @@ pub struct Config {
     pub ecran: bool,
     /// Langue de l'interface demandée dans les réglages (« language »), s'il y en a une.
     pub langue: Option<String>,
+    /// La dictée : le programme whisper.cpp (« voice_exe », whisper-cli.exe), son modèle (« voice_model », un .bin)
+    /// et la langue parlée (« voice_language » : fr, en... ou auto). Sans réglage, Atelier les cherche dans
+    /// `%USERPROFILE%\.atelier\voix\`.
+    pub voix_exe: Option<PathBuf>,
+    pub voix_modele: Option<PathBuf>,
+    pub voix_langue: Option<String>,
 }
 
 pub fn dossier_utilisateur() -> PathBuf {
@@ -238,6 +244,9 @@ impl Config {
             outils_interdits: Vec::new(),
             langue: None,
             ecran: false,
+            voix_exe: None,
+            voix_modele: None,
+            voix_langue: None,
         }
     }
 
@@ -263,7 +272,11 @@ impl Config {
         }
         // Le moteur se lance comme le fait Strata : son programme hôte, son serveur, ce réglage et ce port.
         if let Some(dossier) = v.get("cwd").and_then(Value::as_str).map(PathBuf::from) {
-            let hote = dossier.join(".venv").join("Scripts").join("strata-host.exe");
+            // Strata installé avec son .venv (strata-host.exe), ou par l'installeur « Strata Terminal » (python\python.exe)
+            let hote = [dossier.join(".venv").join("Scripts").join("strata-host.exe"), dossier.join("python").join("python.exe")]
+                .into_iter()
+                .find(|p| p.is_file())
+                .unwrap_or_default();
             let serveur = dossier.join("serve").join("server.py");
             if hote.is_file() && serveur.is_file() {
                 let port = v.get("port").and_then(Value::as_u64).unwrap_or(PORT_DEFAUT);
@@ -356,6 +369,15 @@ impl Config {
         if let Some(b) = v.get("screen_control").and_then(Value::as_bool) {
             self.ecran = b;
         }
+        if let Some(s) = v.get("voice_exe").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            self.voix_exe = Some(PathBuf::from(s.trim()));
+        }
+        if let Some(s) = v.get("voice_model").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            self.voix_modele = Some(PathBuf::from(s.trim()));
+        }
+        if let Some(s) = v.get("voice_language").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            self.voix_langue = Some(s.trim().to_string());
+        }
         if let Some(l) = v.get("language").and_then(Value::as_str).filter(|l| !l.trim().is_empty()) {
             self.langue = Some(l.trim().to_string());
         }
@@ -399,6 +421,27 @@ mod essais_changement_de_modele {
         let p = dossier.join(nom);
         std::fs::write(&p, json.to_string()).unwrap();
         p
+    }
+
+    #[test]
+    fn le_moteur_se_lance_avec_strata_venv_ou_strata_terminal() {
+        for (nom, programme) in [("venv", [".venv", "Scripts", "strata-host.exe"]), ("terminal", ["python", "python.exe", ""])] {
+            let d = std::env::temp_dir().join(format!("atelier-essai-strata-{nom}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            let exe = programme.iter().filter(|p| !p.is_empty()).fold(d.clone(), |c, p| c.join(p));
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::write(&exe, "").unwrap();
+            std::fs::create_dir_all(d.join("serve")).unwrap();
+            std::fs::write(d.join("serve").join("server.py"), "").unwrap();
+            let r = reglage(&d, "strata-m.json", serde_json::json!({"model_name": "m", "port": 8181, "cwd": d.to_string_lossy()}));
+            let mut cfg = Config::defaut(d.clone());
+            cfg.strata_config = r;
+            cfg.appliquer_strata();
+            let cmd = cfg.moteur_cmd.clone().unwrap_or_else(|| panic!("{nom} : aucune commande de lancement"));
+            assert_eq!(PathBuf::from(&cmd[0]), exe, "{nom}");
+            assert!(cmd[1].ends_with("server.py") && cmd.contains(&"--config".to_string()), "{nom} : {cmd:?}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[test]

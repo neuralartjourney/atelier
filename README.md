@@ -113,6 +113,24 @@ Escape interrupts the work in progress, or answers "No" to an approval request. 
 | no questions | what was allowed in advance; the rest is refused without disturbing you |
 | everything allowed | everything (`--dangerously-skip-permissions`, at your own risk) |
 
+## Dictation (optional)
+
+Click the microphone next to "+" under the input box, or press F2, and speak: the text is written in the input box
+while you talk, after what was already there. Click again (or F2) to finish; Esc cancels and leaves what you had
+typed. Recognition runs on your computer, on the processor (the graphics card stays free for the model); nothing
+is sent anywhere. Windows only for now.
+
+It needs two files from whisper.cpp, which are not part of Atelier. Put them in `%USERPROFILE%\.atelier\voix\`:
+
+- `parakeet-cli.exe` (with the DLLs next to it), from `whisper-bin-x64.zip` in the
+  [whisper.cpp releases](https://github.com/ggml-org/whisper.cpp/releases) (release b5907 or later);
+- the model `ggml-parakeet-tdt-0.6b-v3-q8_0.bin` (638 MB, MIT license) from
+  [ggml-org/parakeet-GGUF](https://huggingface.co/ggml-org/parakeet-GGUF). It recognizes French, English and other
+  European languages by itself.
+
+`whisper-cli.exe` with a Whisper model also works, slower. The settings `voice_exe`, `voice_model` and
+`voice_language` (Whisper only: `fr`, `en`… or `auto`) point elsewhere if you prefer.
+
 ## Seeing and using the screen (optional, experimental)
 
 Atelier can let the model look at your screen and use the mouse and keyboard, for tasks that have no command line:

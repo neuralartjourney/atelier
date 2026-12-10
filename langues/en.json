@@ -483,5 +483,22 @@
  "Conversation mise à la corbeille d'Atelier : {chemin}. Pour la récupérer, remettez ce fichier dans le dossier « sessions ».": "Conversation moved to Atelier's bin: {chemin}. To get it back, put this file back in the \"sessions\" folder.",
  "La conversation n'a pas pu être mise à la corbeille : {e}": "The conversation could not be moved to the bin: {e}",
  "Point d'étape : l'assistant s'est arrêté pour faire le point. Répondez pour orienter la suite, ou écrivez « continue ».": "Checkpoint: the assistant stopped to take stock. Reply to steer what comes next, or type \"continue\".",
- "Point d'étape : arrêtez-vous ici, sans appeler d'outil. En quelques lignes simples : ce qui est fait, ce qui reste à faire, et ce que la personne doit décider ou vérifier. Terminez par une question courte. Elle vous dira si vous continuez.": "Checkpoint: stop here, without calling any tool. In a few simple lines: what is done, what remains to do, and what the user needs to decide or check. End with a short question. They will tell you whether to continue."
+ "Point d'étape : arrêtez-vous ici, sans appeler d'outil. En quelques lignes simples : ce qui est fait, ce qui reste à faire, et ce que la personne doit décider ou vérifier. Terminez par une question courte. Elle vous dira si vous continuez.": "Checkpoint: stop here, without calling any tool. In a few simple lines: what is done, what remains to do, and what the user needs to decide or check. End with a short question. They will tell you whether to continue.",
+ "Je vous écoute… {s} s": "Listening… {s} s",
+ "micro ou F2 pour finir · Échap pour annuler": "mic or F2 to finish · Esc to cancel",
+ "Reconnaissance de la voix… {s} s": "Recognizing speech… {s} s",
+ "Dicter (F2) : parlez, puis cliquez à nouveau": "Dictate (F2): speak, then click again",
+ "Finir la dictée (F2) · Échap pour l'annuler": "Finish dictation (F2) · Esc to cancel it",
+ "Reconnaissance de la voix…": "Recognizing speech…",
+ "Dictée : parakeet-cli.exe ou whisper-cli.exe introuvable (réglage « voice_exe », ou dans {d}).": "Dictation: parakeet-cli.exe or whisper-cli.exe not found (\"voice_exe\" setting, or in {d}).",
+ "Dictée : modèle de voix introuvable (réglage « voice_model », un fichier .bin, ou dans {d}).": "Dictation: speech model not found (\"voice_model\" setting, a .bin file, or in {d}).",
+ "Dictée : le micro ne répond pas.": "Dictation: the microphone does not respond.",
+ "Dictée : enregistrement trop court.": "Dictation: recording too short.",
+ "Dictée : fichier son impossible à écrire ({e}).": "Dictation: could not write the sound file ({e}).",
+ "Dictée : aucune parole reconnue.": "Dictation: no speech recognized.",
+ "Dictée : la reconnaissance n'a pas pu démarrer ({e}).": "Dictation: speech recognition could not start ({e}).",
+ "Dictée : la reconnaissance a échoué ({e}).": "Dictation: speech recognition failed ({e}).",
+ "Dictée : le micro ne s'ouvre pas (code {c}). Vérifiez qu'un micro est branché et que Windows autorise son accès.": "Dictation: the microphone does not open (code {c}). Check that a microphone is plugged in and that Windows allows access to it.",
+ "Dictée : le micro ne démarre pas.": "Dictation: the microphone does not start.",
+ "Dictée : seulement sous Windows pour l'instant.": "Dictation: Windows only for now."
 }
