@@ -638,7 +638,8 @@ impl Fenetre {
         });
     }
 
-    fn bloc(&self, ui: &mut egui::Ui, numero: usize, bloc: &Bloc) {
+    /// `rang` : le numéro du message de la personne (pour « revenir ici »).
+    fn bloc(&self, ui: &mut egui::Ui, numero: usize, bloc: &Bloc, rang: usize, actions: &mut Vec<Action>) {
         match bloc {
             Bloc::Personne(t) => {
                 ui.add_space(6.0);
@@ -648,7 +649,17 @@ impl Fenetre {
                         ui.add(egui::Label::new(RichText::new(t).color(TEXTE)).wrap());
                     });
                 });
-                ui.add_space(6.0);
+                // rembobiner : la conversation revient juste avant ce message, qui retourne dans la zone de saisie
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    let bouton = egui::Button::new(petit(t!("↶ revenir ici"), SOMBRE)).frame(false);
+                    let rep = ui
+                        .add_enabled(!self.app.occupe, bouton)
+                        .on_hover_text(t!("Efface ce message et tout ce qui suit, et le remet dans la zone de saisie pour le modifier ou le renvoyer. La version complète reste dans la liste des conversations."));
+                    if rep.clicked() {
+                        actions.push(Action::Commande(format!("/rembobiner {rang}")));
+                    }
+                });
+                ui.add_space(4.0);
             }
             Bloc::Texte(t) => markdown(ui, t.trim_end()),
             Bloc::Reflexion { texte, debut, secondes } => {
@@ -720,8 +731,12 @@ impl Fenetre {
                         self.accueil(ui, actions);
                     } else {
                         ui.add_space(10.0);
+                        let mut rang = 0;
                         for (i, e) in self.app.blocs.iter().enumerate() {
-                            self.bloc(ui, i, &e.bloc);
+                            if matches!(e.bloc, Bloc::Personne(_)) {
+                                rang += 1;
+                            }
+                            self.bloc(ui, i, &e.bloc, rang, actions);
                         }
                         ui.add_space(16.0);
                     }
@@ -919,7 +934,19 @@ impl Fenetre {
                                 }
                             }
                         });
-                        ui.label(petit(&self.app.cfg.nom_affiche, TEXTE));
+                        // le modèle : changer en gardant la conversation (la liste n'est lue que quand on l'ouvre)
+                        egui::ComboBox::from_id_salt("modele").selected_text(petit(&self.app.cfg.nom_affiche, TEXTE)).show_ui(ui, |ui| {
+                            let liste = crate::config::modeles_disponibles(&self.app.cfg);
+                            if liste.is_empty() {
+                                ui.label(petit(t!("aucun autre modèle trouvé"), SOMBRE));
+                            }
+                            for (chemin, nom) in liste {
+                                let actuel = chemin == self.app.cfg.strata_config;
+                                if ui.selectable_label(actuel, nom).clicked() && !actuel {
+                                    actions.push(Action::Commande(format!("/modele {}", chemin.display())));
+                                }
+                            }
+                        });
                     });
                 });
                 ui.add_space(6.0);

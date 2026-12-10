@@ -43,3 +43,40 @@ fn un_message_ecrit_pendant_le_travail_entre_dans_la_conversation() {
     assert_eq!(messages[2]["content"], "Et réponds en anglais");
     assert!(agent.suite.lock().unwrap().is_empty());
 }
+
+#[test]
+fn rembobiner_coupe_avant_le_message_et_garde_une_copie_complete() {
+    let dossier = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("essais").join("rembobiner");
+    let _ = std::fs::remove_dir_all(&dossier);
+    std::env::set_var("ATELIER_HOME", &dossier);
+    let mut agent = Agent::nouveau(Config::defaut(std::path::PathBuf::from(".")));
+    agent.messages = vec![
+        json!({"role": "user", "content": "Première demande"}),
+        json!({"role": "assistant", "content": "Première réponse"}),
+        json!({"role": "user", "content": format!("{} rien", entete_rappel())}),   // ajouté par l'appli : pas un point de retour
+        json!({"role": "user", "content": "Deuxième demande"}),
+        json!({"role": "assistant", "content": "je vérifie je vérifie je vérifie"}),
+        json!({"role": "user", "content": "Tu tournes en rond"}),
+        json!({"role": "assistant", "content": "je vérifie"}),
+    ];
+    agent.session.sauver(&agent.messages);
+    // revenir avant le 2e message de la personne : il revient, et tout ce qui suit disparaît
+    assert_eq!(agent.rembobiner(2, "Deuxième demande").as_deref(), Some("Deuxième demande"));
+    assert_eq!(agent.messages.len(), 3);
+    assert_eq!(agent.messages[1]["content"], "Première réponse");
+    assert_eq!(session::charger(&agent.session.fichier).map(|m| m.len()), Some(3), "la conversation enregistrée est coupée aussi");
+    // la version complète est gardée à côté
+    let copies: Vec<_> = std::fs::read_dir(agent.session.fichier.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains("-avant-rembobinage-"))
+        .collect();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(session::charger(&copies[0].path()).map(|m| m.len()), Some(7));
+    // un numéro hors liste ne change rien
+    assert!(agent.rembobiner(9, "").is_none());
+    assert_eq!(agent.messages.len(), 3);
+    // revenir avant le tout premier message : conversation neuve
+    assert_eq!(agent.rembobiner(1, "Première demande").as_deref(), Some("Première demande"));
+    assert!(agent.messages.is_empty());
+}

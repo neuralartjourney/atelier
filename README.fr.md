@@ -18,6 +18,9 @@ d'abord votre accord.
   carte graphique.
 - **Sous votre contrôle.** Lire est libre ; écrire, lancer une commande ou aller sur le web demande votre accord.
   Avant chaque écriture l'ancien contenu est gardé, et `/annuler` le remet.
+- **Revenir en arrière, changer de modèle.** « ↶ revenir ici » sous un de vos messages (ou `/rembobiner`) ramène la
+  conversation juste avant lui et le remet dans la zone de saisie ; la version complète reste dans la liste. La
+  liste des modèles en bas (ou `/modele`) passe à un autre modèle installé dans Strata, en gardant la conversation.
 - **Dans votre langue.** L'interface suit la langue de Windows : français, anglais, espagnol, portugais, italien,
   allemand, néerlandais, polonais, russe, ukrainien, turc, chinois, japonais et coréen. Ajouter une langue, c'est
   un fichier JSON (voir [Les langues](#les-langues)).

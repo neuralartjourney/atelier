@@ -16,6 +16,9 @@ anything that writes a file, runs a command or goes on the web asks for your app
   engine and gives the graphics card back.
 - **Under your control.** Reading is free; writing, running a command or going on the web needs your approval.
   The previous content of a file is kept before every change, and `/annuler` puts it back.
+- **Go back, switch model.** "↶ go back here" under any of your messages (or `/rembobiner`) takes the
+  conversation back to just before it and puts it in the input box again; the full version stays in the list. The
+  model list at the bottom (or `/modele`) switches to another model Strata has installed, keeping the conversation.
 - **In your language.** The interface follows the language of Windows: English, French, Spanish, Portuguese,
   Italian, German, Dutch, Polish, Russian, Ukrainian, Turkish, Chinese, Japanese and Korean. Adding a language is
   one JSON file (see [Languages](#languages)).

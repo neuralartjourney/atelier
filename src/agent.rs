@@ -83,7 +83,23 @@ pub enum Ev {
     RendreSaisie(String),
     Efface,
     Charge(Vec<Value>),
+    /// La conversation est revenue juste avant ce message de la personne : son texte retourne dans la zone de saisie.
+    Rembobine(String),
     FinTour,
+}
+
+/// Vrai si ce message est un message écrit par la personne (et pas un résumé, un rappel ou une capture d'écran que
+/// l'appli ajoute elle-même). C'est la même règle que l'affichage d'une conversation relue.
+pub fn est_message_personne(m: &Value) -> bool {
+    if m.get("role").and_then(Value::as_str) != Some("user") {
+        return false;
+    }
+    let t = session::texte_de(&m["content"]);
+    !(t.starts_with("[Résumé automatique")
+        || t.starts_with(entete_resume())
+        || t.starts_with("[Rappel automatique]")
+        || t.starts_with(entete_rappel())
+        || est_une_capture(&t))
 }
 
 pub struct Demande {
@@ -319,6 +335,41 @@ impl Agent {
         self.session = Session::nouvelle(&self.cfg.cwd);
         self.fichiers_memoire = fichiers_memoire(&self.cfg);
         self.systeme = consignes(&self.cfg, &self.fichiers_memoire);
+    }
+
+    /// Revient juste avant le `rang`-ième message de la personne (en comptant à partir de 1), retrouvé de préférence par
+    /// son `texte`. Tout ce qui suit est retiré de la conversation ; la conversation entière est d'abord gardée dans
+    /// une copie « -avant-rembobinage » qu'on peut rouvrir. Renvoie le texte du message retiré, pour la zone de saisie.
+    /// Les fichiers modifiés entre-temps ne sont pas défaits (c'est /annuler).
+    pub fn rembobiner(&mut self, rang: usize, texte: &str) -> Option<String> {
+        let points: Vec<(usize, String)> = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| est_message_personne(m))
+            .map(|(i, m)| (i, session::texte_de(&m["content"])))
+            .collect();
+        let voulu = texte.trim();
+        let choisi = points
+            .get(rang.checked_sub(1)?)
+            .filter(|(_, t)| voulu.is_empty() || t.trim() == voulu)
+            .or_else(|| points.iter().rev().find(|(_, t)| !voulu.is_empty() && t.trim() == voulu))
+            .or_else(|| points.get(rang - 1))?
+            .clone();
+        // la conversation entière, gardée telle quelle avant de couper
+        if !self.messages.is_empty() {
+            let copie = self.session.fichier.with_file_name(format!("{}-avant-rembobinage-{}.jsonl", self.session.id, session::horodatage()));
+            Session::reprise(&copie, &self.cfg.cwd).sauver(&self.messages);
+        }
+        self.messages.truncate(choisi.0);
+        self.dernier_usage = None;
+        if self.messages.is_empty() {
+            // rien avant ce message : on repart d'une conversation neuve (l'ancienne reste dans sa copie)
+            self.effacer();
+        } else {
+            self.session.sauver(&self.messages);
+        }
+        Some(choisi.1)
     }
 
     pub fn reprendre(&mut self, fichier: &Path) -> bool {

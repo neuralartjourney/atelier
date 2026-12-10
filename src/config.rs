@@ -131,6 +131,42 @@ pub fn retenir_dossier(dossier: &Path) {
 
 /// Retient la langue choisie dans les réglages de l'appli (« language »), sans toucher aux autres réglages.
 pub fn retenir_langue(code: &str) {
+    retenir_reglage("language", code);
+}
+
+/// Retient le modèle choisi (« strata_config ») pour les prochaines ouvertures, sans toucher aux autres réglages.
+pub fn retenir_modele(strata_config: &Path) {
+    retenir_reglage("strata_config", &strata_config.to_string_lossy());
+}
+
+/// Les modèles qu'Atelier sait lancer : les réglages de Strata (« strata-*.json ») rangés à côté de celui en service,
+/// sur le même port (le guetteur du serveur écoute ce port). Liste de (réglage, nom affiché), triée par nom.
+pub fn modeles_disponibles(cfg: &Config) -> Vec<(PathBuf, String)> {
+    let Some(dossier) = cfg.strata_config.parent().filter(|d| !d.as_os_str().is_empty()) else { return Vec::new() };
+    let port = cfg.base_url.rsplit(':').next().and_then(|p| p.trim_end_matches('/').parse::<u64>().ok()).unwrap_or(PORT_DEFAUT);
+    let Ok(lecture) = std::fs::read_dir(dossier) else { return Vec::new() };
+    let mut liste: Vec<(PathBuf, String)> = lecture
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            let nom = p.file_name().map(|f| f.to_string_lossy().to_lowercase()).unwrap_or_default();
+            nom.starts_with("strata-") && nom.ends_with(".json")
+        })
+        .filter_map(|p| {
+            let v = lire_json(&p)?;
+            v.get("model_name")?.as_str()?;
+            if v.get("port").and_then(Value::as_u64).unwrap_or(PORT_DEFAUT) != port {
+                return None;
+            }
+            let nom = v.get("display_name").or_else(|| v.get("model_name")).and_then(Value::as_str).unwrap_or_default().to_string();
+            Some((p, nom))
+        })
+        .collect();
+    liste.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    liste
+}
+
+fn retenir_reglage(cle: &str, valeur: &str) {
     let dossier = dossier_appli();
     let fichier = dossier.join("settings.json");
     let mut reglages = match lire_json(&fichier) {
@@ -139,7 +175,7 @@ pub fn retenir_langue(code: &str) {
         _ if fichier.exists() => return,
         _ => serde_json::json!({}),
     };
-    reglages["language"] = Value::String(code.to_string());
+    reglages[cle] = Value::String(valeur.to_string());
     if std::fs::create_dir_all(&dossier).is_ok() {
         if let Ok(texte) = serde_json::to_string_pretty(&reglages) {
             let _ = std::fs::write(fichier, texte);
@@ -250,6 +286,18 @@ impl Config {
         }
     }
 
+    /// Passe à un autre réglage de Strata : nouveau modèle, nouvelle commande de lancement, nouvelle taille de mémoire.
+    /// Le reste (dossier, mode, permissions, effort s'il n'est pas fixé par Strata) ne change pas.
+    pub fn changer_modele(&mut self, strata_config: PathBuf) {
+        self.strata_config = strata_config;
+        self.model = String::new();
+        self.nom_affiche = t!("modèle local").to_string();
+        self.max_context = CONTEXTE_DEFAUT;
+        self.moteur_cmd = None;
+        self.moteur_cwd = None;
+        self.appliquer_strata();
+    }
+
     /// Applique un fichier de réglages de l'appli (global, puis celui du projet).
     pub fn appliquer_reglages(&mut self, chemin: &Path) {
         let Some(v) = lire_json(chemin) else { return };
@@ -331,5 +379,45 @@ impl Config {
             }
         }
         c
+    }
+}
+
+#[cfg(test)]
+mod essais_changement_de_modele {
+    use super::*;
+
+    fn reglage(dossier: &Path, nom: &str, json: Value) -> PathBuf {
+        let p = dossier.join(nom);
+        std::fs::write(&p, json.to_string()).unwrap();
+        p
+    }
+
+    #[test]
+    fn la_liste_et_le_passage_d_un_modele_a_l_autre() {
+        let d = std::env::temp_dir().join(format!("atelier-essai-modeles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let rapide = reglage(&d, "strata-rapide.json", serde_json::json!({"model_name": "rapide", "display_name": "Modèle rapide",
+            "port": 8181, "effort": "high", "args": ["--max-context", "131072"]}));
+        let gros = reglage(&d, "strata-gros.json", serde_json::json!({"model_name": "gros", "display_name": "Gros modèle",
+            "port": 8181, "args": ["--max-context", "65536"]}));
+        reglage(&d, "strata-autre.json", serde_json::json!({"model_name": "autre", "port": 8080}));   // autre port : pas proposé
+        reglage(&d, "strata-casse.json", serde_json::json!({"rien": 1}));                            // pas un réglage de modèle
+        let mut cfg = Config::defaut(d.clone());
+        cfg.strata_config = rapide.clone();
+        cfg.appliquer_strata();
+        cfg.effort = "low".to_string();
+        let liste = modeles_disponibles(&cfg);
+        assert_eq!(liste.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["Gros modèle", "Modèle rapide"]);
+        cfg.changer_modele(gros.clone());
+        assert_eq!(cfg.strata_config, gros);
+        assert_eq!(cfg.model, "gros");
+        assert_eq!(cfg.nom_affiche, "Gros modèle");
+        assert_eq!(cfg.max_context, 65_536);
+        assert_eq!(cfg.effort, "low", "un réglage sans effort garde celui choisi par la personne");
+        assert!(cfg.moteur_cmd.is_none(), "pas de dossier Strata ici : aucune commande de lancement inventée");
+        cfg.changer_modele(rapide.clone());
+        assert_eq!((cfg.model.as_str(), cfg.max_context, cfg.effort.as_str()), ("rapide", 131_072, "high"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

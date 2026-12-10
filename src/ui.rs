@@ -28,10 +28,11 @@ pub use gui::ouvrir as ouvrir_fenetre;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Les commandes « / », avec leur explication.
-pub const COMMANDES: [(&str, &str); 19] = [
+pub const COMMANDES: [(&str, &str); 21] = [
     ("/aide", tn!("les commandes et les touches")),
     ("/nouveau", tn!("repartir d'une conversation vide")),
     ("/reprendre", tn!("rouvrir une conversation passée")),
+    ("/rembobiner", tn!("revenir avant un de vos messages et repartir de là")),
     ("/compacter", tn!("résumer la conversation pour libérer de la mémoire")),
     ("/effort", tn!("régler la réflexion : off, low, high ou xhigh")),
     ("/mode", tn!("changer ce que l'assistant peut faire sans demander")),
@@ -43,6 +44,7 @@ pub const COMMANDES: [(&str, &str); 19] = [
     ("/etat", tn!("voir si le modèle est prêt")),
     ("/demarrer", tn!("lancer le moteur du modèle")),
     ("/arreter", tn!("arrêter le moteur pour libérer la carte graphique")),
+    ("/modele", tn!("changer de modèle en gardant la conversation")),
     ("/dossier", tn!("changer de dossier de travail")),
     ("/permissions", tn!("voir les règles d'accord en cours")),
     ("/reflexion", tn!("montrer ou cacher la réflexion du modèle")),
@@ -77,6 +79,8 @@ pub enum Msg {
     Sante(Option<Sante>),
     Depart(Depart),
     LigneMoteur(String),
+    /// L'ancien moteur est arrêté et son port libéré : le nouveau modèle peut être lancé.
+    MoteurArrete,
 }
 
 /// Où en est le moteur du modèle, vu de l'écran.
@@ -100,6 +104,10 @@ pub enum Cmd {
     Effort(String),
     Sante(Sante),
     Dossier(PathBuf),
+    /// Un autre modèle : l'assistant garde sa conversation et parle désormais à celui-ci.
+    Modele(Box<Config>),
+    /// Revenir juste avant le `rang`-ième message de la personne (dont voici le texte).
+    Rembobiner { rang: usize, texte: String },
     Annuler,
     Quitter,
 }
@@ -168,6 +176,25 @@ fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>) {
                 agent.effacer();
                 f.emettre(Ev::Efface);
             }
+            Cmd::Modele(c) => {
+                // Seul ce qui concerne le modèle change : la conversation (agent.messages) reste telle quelle.
+                let c = *c;
+                agent.cfg.base_url = c.base_url;
+                agent.cfg.model = c.model;
+                agent.cfg.nom_affiche = c.nom_affiche;
+                agent.cfg.max_context = c.max_context;
+                agent.cfg.effort = c.effort;
+                agent.cfg.strata_config = c.strata_config;
+                agent.cfg.moteur_cmd = c.moteur_cmd;
+                agent.cfg.moteur_cwd = c.moteur_cwd;
+            }
+            Cmd::Rembobiner { rang, texte } => match agent.rembobiner(rang, &texte) {
+                Some(retire) => {
+                    f.emettre(Ev::Charge(agent.messages.clone()));
+                    f.emettre(Ev::Rembobine(retire));
+                }
+                None => f.emettre(Ev::Erreur(t!("Ce message n'a pas été retrouvé dans la conversation : rien n'a changé.").to_string())),
+            },
             Cmd::Annuler => match tools::annuler_derniere(&mut agent.etat) {
                 Ok(chemin) => f.emettre(Ev::Info(t!("Modification défaite : {chemin} est revenu à son état d'avant.", chemin = chemin.display()))),
                 Err(e) => f.emettre(Ev::Erreur(e)),
@@ -476,6 +503,11 @@ impl App {
                     *ligne = l;
                 }
             }
+            Msg::MoteurArrete => {
+                self.etat_moteur = EtatMoteur::Rien;
+                self.sante = None;
+                self.lancer_moteur();
+            }
             Msg::Depart(depart) => match depart {
                 Depart::DejaPret => self.etat_moteur = EtatMoteur::Rien,
                 Depart::DejaEnCours => self.etat_moteur = EtatMoteur::Attente { depuis: Instant::now() },
@@ -578,6 +610,12 @@ impl App {
                 self.usage = None;
                 self.defilement = 0;
                 self.reconstruire(&messages);
+            }
+            Ev::Rembobine(texte) => {
+                self.saisie.mettre(&texte);
+                self.info(t!(
+                    "Conversation ramenée juste avant ce message : il est revenu dans la zone de saisie, à modifier ou à renvoyer. La version complète est gardée dans la liste des conversations. Les fichiers modifiés entre-temps ne sont pas défaits (/annuler pour ça)."
+                ));
             }
             Ev::FinTour => {
                 self.finir_reflexion();
@@ -948,8 +986,141 @@ impl App {
                     }
                 }
             }
+            "/modele" | "/model" => self.choisir_modele(reste),
+            "/rembobiner" | "/rewind" | "/revenir" => self.rembobiner(reste),
             "/quitter" | "/exit" | "/quit" | "/q" => self.quitter = true,
             _ => self.info(t!("Commande inconnue : {nom}. Tapez /aide pour la liste.", nom = nom)),
+        }
+    }
+
+    /// Les messages de la personne affichés, dans l'ordre (ce sont les points où l'on peut revenir).
+    fn messages_personne(&self) -> Vec<String> {
+        self.blocs
+            .iter()
+            .filter_map(|e| match &e.bloc {
+                Bloc::Personne(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// « /rembobiner » : sans rien, la liste de vos messages ; avec un numéro, le retour juste avant ce message.
+    pub fn rembobiner(&mut self, choix: &str) {
+        let points = self.messages_personne();
+        if points.is_empty() {
+            self.info(t!("Rien à rembobiner : la conversation est vide."));
+            return;
+        }
+        if choix.trim().is_empty() {
+            let lignes: Vec<String> = points
+                .iter()
+                .enumerate()
+                .map(|(i, t)| format!("{:>2}. {}", i + 1, tronquer(&t.split_whitespace().collect::<Vec<_>>().join(" "), 80)))
+                .collect();
+            self.info(t!(
+                "Vos messages. Tapez /rembobiner suivi du numéro : la conversation revient juste avant ce message, qui retourne dans la zone de saisie.\n{liste}",
+                liste = lignes.join("\n")
+            ));
+            return;
+        }
+        let Some(rang) = choix.trim().parse::<usize>().ok().filter(|n| (1..=points.len()).contains(n)) else {
+            self.info(t!("Numéro inconnu : « {choix} ». Tapez /rembobiner pour la liste.", choix = choix.trim()));
+            return;
+        };
+        if self.occupe {
+            self.info(t!("Attendez la fin du travail en cours (ou Échap pour l'interrompre)."));
+            return;
+        }
+        let texte = points[rang - 1].clone();
+        let _ = self.tx_cmd.send(Cmd::Rembobiner { rang, texte });
+    }
+
+    /// « /modele » : sans rien, la liste des modèles ; avec un numéro, un nom ou un chemin, le passage à ce modèle.
+    /// L'ancien moteur (s'il a été lancé ici) est arrêté, le nouveau lancé ; la conversation continue telle quelle.
+    pub fn choisir_modele(&mut self, choix: &str) {
+        let liste = crate::config::modeles_disponibles(&self.cfg);
+        if choix.trim().is_empty() {
+            if liste.is_empty() {
+                self.info(t!("Aucun modèle trouvé à côté du réglage de Strata ({chemin}).", chemin = self.cfg.strata_config.display()));
+                return;
+            }
+            let lignes: Vec<String> = liste
+                .iter()
+                .enumerate()
+                .map(|(i, (p, n))| {
+                    let actuel = if *p == self.cfg.strata_config { t!(" (en service)").to_string() } else { String::new() };
+                    format!("{:>2}. {n}{actuel}", i + 1)
+                })
+                .collect();
+            self.info(t!(
+                "Modèles disponibles. Tapez /modele suivi du numéro ; la conversation continue avec le nouveau modèle :\n{liste}",
+                liste = lignes.join("\n")
+            ));
+            return;
+        }
+        let c = choix.trim().to_lowercase();
+        let trouve = c
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| liste.get(i).cloned())
+            .or_else(|| liste.iter().find(|(p, _)| p.to_string_lossy().to_lowercase() == c).cloned())
+            .or_else(|| {
+                liste
+                    .iter()
+                    .find(|(p, n)| {
+                        n.to_lowercase().contains(&c) || p.file_name().is_some_and(|f| f.to_string_lossy().to_lowercase().contains(&c))
+                    })
+                    .cloned()
+            });
+        let Some((chemin, nom)) = trouve else {
+            self.info(t!("Modèle introuvable : « {choix} ». Tapez /modele pour la liste.", choix = choix.trim()));
+            return;
+        };
+        if chemin == self.cfg.strata_config {
+            self.info(t!("{nom} est déjà en service.", nom = nom));
+            return;
+        }
+        if self.occupe {
+            self.info(t!("Attendez la fin du travail en cours (ou Échap pour l'interrompre)."));
+            return;
+        }
+        if self.moteur.is_none() && self.sante.is_some() {
+            self.info(t!("Le moteur en service n'a pas été lancé par Atelier (il vient de Strata) : fermez la fenêtre de Strata, puis refaites /modele."));
+            return;
+        }
+        let mut cfg = self.cfg.clone();
+        cfg.changer_modele(chemin.clone());
+        self.cfg = cfg.clone();
+        let _ = self.tx_cmd.send(Cmd::Modele(Box::new(cfg)));
+        crate::config::retenir_modele(&chemin);
+        self.sante = None;
+        match self.moteur.take() {
+            Some(mut m) => {
+                self.etat_moteur = EtatMoteur::Preparation;
+                self.info(t!(
+                    "Passage à {nom} : arrêt de l'ancien modèle, puis chargement du nouveau. La conversation continue telle quelle.",
+                    nom = nom
+                ));
+                let tx = self.tx_msg.clone();
+                let url = self.cfg.base_url.clone();
+                std::thread::spawn(move || {
+                    m.arreter();
+                    // Le nouveau moteur prend le même port : on attend que l'ancien l'ait rendu.
+                    let fin = Instant::now() + Duration::from_secs(30);
+                    while Instant::now() < fin && api::sante(&url, Duration::from_millis(500)).is_some() {
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                    let _ = tx.send(Msg::MoteurArrete);
+                });
+            }
+            None => {
+                self.etat_moteur = EtatMoteur::Rien;
+                self.info(t!("Modèle choisi : {nom}. La conversation continue telle quelle.", nom = nom));
+                if self.cfg.moteur_auto {
+                    self.lancer_moteur();
+                }
+            }
         }
     }
 
