@@ -45,6 +45,28 @@ Windows may show a warning the first time you open it.
 If Strata has no model yet, the installer tells you: open a new terminal, type `strata launch`, let Strata guide
 you through downloading a model, then run the installer again.
 
+### With an AI assistant
+
+If you use an AI assistant that can run commands on your computer (Claude Code, Codex, Copilot, Cursor...), copy
+this into it:
+
+```text
+Install Atelier for me on this Windows PC: https://github.com/neuralartjourney/atelier
+Follow the "Install" section of its README, step by step:
+1. Check my PC first and tell me what you find: the Windows version, the graphics card and how much memory it
+   has (Get-CimInstance Win32_VideoController), the RAM, and the free disk space.
+2. Read the installer script, then run it in PowerShell as my normal user (never as administrator):
+   irm https://raw.githubusercontent.com/neuralartjourney/atelier/main/installer.ps1 | iex
+3. Atelier needs Strata (https://github.com/Niko1221/Strata), the engine that runs the model on the graphics card.
+   If it is missing, the installer offers Strata's official installer: ask me before accepting.
+4. If Strata has no model yet: run `strata launch` and help me choose a model that fits my graphics card's memory.
+   Tell me its download size and ask me before downloading it. Then run the Atelier installer again.
+5. Open Atelier from the Start menu and check that the model loads (the engine shows "ready", bottom left).
+Rules: ask me before any installation, any download over 1 GB, and anything that needs administrator rights.
+Do not change my security settings. If a step fails, show me the error and change something before trying again.
+Explain what you do in simple words, in my language.
+```
+
 ### What you need
 
 - **Windows 10 or 11.**

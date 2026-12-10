@@ -47,6 +47,31 @@ pas signé : Windows peut afficher un avertissement à la première ouverture.
 Si Strata n'a pas encore de modèle, l'installateur vous le dit : ouvrez un nouveau terminal, tapez `strata launch`,
 laissez Strata vous guider pour télécharger un modèle, puis relancez l'installateur.
 
+### Avec un assistant IA
+
+Si vous utilisez un assistant IA qui peut lancer des commandes sur votre ordinateur (Claude Code, Codex, Copilot,
+Cursor...), copiez-lui ce texte :
+
+```text
+Installe-moi Atelier sur ce PC Windows : https://github.com/neuralartjourney/atelier
+Suis la partie « Installer » de son mode d'emploi (README.fr.md), étape par étape :
+1. Regarde d'abord mon PC et dis-moi ce que tu trouves : la version de Windows, la carte graphique et sa mémoire
+   (Get-CimInstance Win32_VideoController), la mémoire vive et la place libre sur les disques.
+2. Lis le script d'installation, puis lance-le dans PowerShell avec mon compte normal (jamais en administrateur) :
+   irm https://raw.githubusercontent.com/neuralartjourney/atelier/main/installer.ps1 | iex
+3. Atelier a besoin de Strata (https://github.com/Niko1221/Strata), le moteur qui fait tourner le modèle sur la
+   carte graphique. S'il manque, l'installateur propose l'installateur officiel de Strata : demande-moi avant
+   d'accepter.
+4. Si Strata n'a pas encore de modèle : lance `strata launch` et aide-moi à choisir un modèle qui tient dans la
+   mémoire de ma carte graphique. Dis-moi sa taille de téléchargement et demande-moi avant de le télécharger. Puis
+   relance l'installateur d'Atelier.
+5. Ouvre Atelier depuis le menu Démarrer et vérifie que le modèle se charge (le moteur indique « prêt », en bas à
+   gauche).
+Règles : demande-moi avant toute installation, tout téléchargement de plus de 1 Go et tout ce qui demande les
+droits d'administrateur. Ne touche pas à mes réglages de sécurité. Si une étape échoue, montre-moi l'erreur et
+change quelque chose avant de réessayer. Explique ce que tu fais avec des mots simples, en français.
+```
+
 ### Ce qu'il faut
 
 - **Windows 10 ou 11.**
