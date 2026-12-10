@@ -120,6 +120,11 @@ pub struct Agent {
     pub etat: EtatOutils,
     pub perms: Arc<Mutex<Permissions>>,
     pub annule: Arc<AtomicBool>,
+    /// « Envoyer maintenant » : coupe seulement la réponse que le modèle écrit en ce moment ; le travail reprend
+    /// aussitôt avec le message de la personne (contrairement à `annule`, qui arrête tout).
+    pub coupe: Arc<AtomicBool>,
+    /// Vrai pendant que le modèle écrit ou réfléchit (et non pendant qu'un outil travaille).
+    pub genere: Arc<AtomicBool>,
     /// Les messages que la personne écrit pendant le travail : ils sont lus entre deux étapes, sans attendre la fin.
     pub suite: Arc<Mutex<std::collections::VecDeque<String>>>,
     pub http: ureq::Agent,
@@ -314,6 +319,8 @@ impl Agent {
             messages: Vec::new(),
             etat: EtatOutils::default(),
             annule: Arc::new(AtomicBool::new(false)),
+            coupe: Arc::new(AtomicBool::new(false)),
+            genere: Arc::new(AtomicBool::new(false)),
             suite: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             http: api::agent_http(Duration::from_secs(900)),
             systeme,
@@ -419,6 +426,7 @@ impl Agent {
     /// Un tour complet à partir d'un message de la personne.
     pub fn tour(&mut self, texte: &str, f: &mut dyn Facade) -> Result<String, String> {
         self.annule.store(false, Ordering::Relaxed);
+        self.coupe.store(false, Ordering::Relaxed);
         let contenu = contenu_utilisateur(&self.cfg, texte);
         let mut messages = std::mem::take(&mut self.messages);
         let avant = messages.len();
@@ -462,15 +470,45 @@ impl Agent {
             if principal {
                 f.emettre(Ev::Attente);
             }
-            let rep = api::discuter(&self.http, &self.cfg.base_url, &corps, &self.annule, &mut |flux| match flux {
+            // La réponse s'arrête si la personne interrompt tout (annule) ou, pour le travail principal, si elle
+            // envoie un message « maintenant » (coupe) : un petit guetteur réunit les deux.
+            let arret = Arc::new(AtomicBool::new(false));
+            let fini = Arc::new(AtomicBool::new(false));
+            {
+                let (a, c, r, fin) = (self.annule.clone(), self.coupe.clone(), arret.clone(), fini.clone());
+                std::thread::spawn(move || {
+                    while !fin.load(Ordering::Relaxed) {
+                        if a.load(Ordering::Relaxed) || (principal && c.load(Ordering::Relaxed)) {
+                            r.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                });
+            }
+            if principal {
+                self.genere.store(true, Ordering::Relaxed);
+            }
+            let rep = api::discuter(&self.http, &self.cfg.base_url, &corps, &arret, &mut |flux| match flux {
                 Flux::Lecture { fait, total } => f.emettre(Ev::Lecture { fait, total }),
                 Flux::Reflexion(t) if principal => f.emettre(Ev::Reflexion(t)),
                 Flux::Texte(t) if principal => f.emettre(Ev::Texte(t)),
                 Flux::OutilDebut(n) if principal => f.emettre(Ev::OutilPrepare(tools::nom_canonique(&n))),
                 _ => {}
             });
+            fini.store(true, Ordering::Relaxed);
+            if principal {
+                self.genere.store(false, Ordering::Relaxed);
+            }
             let rep = match rep {
                 Ok(r) => r,
+                Err(ErreurApi::Annule) if principal && !self.annule() && self.coupe.swap(false, Ordering::Relaxed) => {
+                    // « Envoyer maintenant » : la réponse en cours est abandonnée, le message de la personne entre
+                    // dans la conversation et le travail reprend tout de suite, sans rien perdre de ce qui est fait.
+                    f.emettre(Ev::Info(t!("Réflexion coupée : le modèle reprend tout de suite avec votre message.").to_string()));
+                    self.glisser(messages);
+                    continue;
+                }
                 Err(ErreurApi::Contexte(_)) if principal && !reessai_contexte && messages.len() > 2 => {
                     reessai_contexte = true;
                     self.compacter(messages, f, true)?;
@@ -479,6 +517,8 @@ impl Agent {
                 Err(e) => return Err(e.message()),
             };
             if principal {
+                // une demande de coupe arrivée trop tard (la réponse était finie) : le message est lu à l'étape suivante
+                self.coupe.store(false, Ordering::Relaxed);
                 if let Some(u) = rep.usage {
                     self.dernier_usage = Some(u);
                     f.emettre(Ev::Usage { usage: u, vitesse: rep.vitesse });

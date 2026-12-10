@@ -500,5 +500,10 @@
  "Dictée : la reconnaissance a échoué ({e}).": "Dictation: speech recognition failed ({e}).",
  "Dictée : le micro ne s'ouvre pas (code {c}). Vérifiez qu'un micro est branché et que Windows autorise son accès.": "Dictation: the microphone does not open (code {c}). Check that a microphone is plugged in and that Windows allows access to it.",
  "Dictée : le micro ne démarre pas.": "Dictation: the microphone does not start.",
- "Dictée : seulement sous Windows pour l'instant.": "Dictation: Windows only for now."
+ "Dictée : seulement sous Windows pour l'instant.": "Dictation: Windows only for now.",
+ "Réflexion coupée : le modèle reprend tout de suite avec votre message.": "Thinking cut short: the model resumes right away with your message.",
+ "⚡ Maintenant": "⚡ Now",
+ "Envoyer maintenant (Ctrl+Entrée) : le modèle s'arrête dans sa réflexion, lit votre message et reprend aussitôt, sans perdre le travail fait": "Send now (Ctrl+Enter): the model stops its thinking, reads your message and resumes at once, without losing the work done",
+ "Envoyé maintenant : le modèle s'arrête et lit votre message": "Sent now: the model stops and reads your message",
+ "Une action est en cours : votre message sera lu dès qu'elle finit": "An action is running: your message will be read as soon as it finishes"
 }

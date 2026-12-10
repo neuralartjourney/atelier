@@ -328,6 +328,9 @@ pub struct App {
     quitter: bool,
     perms: Arc<Mutex<Permissions>>,
     annule: Arc<AtomicBool>,
+    /// « Envoyer maintenant » : couper la réponse en cours (partagé avec l'assistant), et savoir s'il écrit.
+    coupe: Arc<AtomicBool>,
+    genere: Arc<AtomicBool>,
     tx_cmd: Sender<Cmd>,
     rx_msg: Receiver<Msg>,
     tx_msg: Sender<Msg>,
@@ -338,6 +341,8 @@ impl App {
         let agent = Agent::nouveau(cfg.clone());
         let perms = agent.perms.clone();
         let annule = agent.annule.clone();
+        let coupe = agent.coupe.clone();
+        let genere = agent.genere.clone();
         let suite = agent.suite.clone();
         let (tx_cmd, rx_cmd) = mpsc::channel();
         let (tx_msg, rx_msg) = mpsc::channel();
@@ -371,6 +376,8 @@ impl App {
             quitter: false,
             perms,
             annule,
+            coupe,
+            genere,
             tx_cmd,
             rx_msg,
             tx_msg,
@@ -709,6 +716,29 @@ impl App {
         self.occupe = true;
         self.debut_tour = Instant::now();
         self.activite = activite.to_string();
+    }
+
+    /// Vrai si des messages écrits pendant le travail attendent que le modèle les lise.
+    pub fn messages_en_attente(&self) -> bool {
+        !self.suite.lock().unwrap().is_empty()
+    }
+
+    /// « Envoyer maintenant » : le texte saisi (s'il y en a) rejoint les messages en attente, et la réponse que le
+    /// modèle écrit en ce moment est coupée pour qu'il les lise tout de suite. Si un outil travaille, rien n'est
+    /// coupé : le message est lu dès la fin de l'outil.
+    pub fn envoyer_maintenant(&mut self) {
+        if !self.saisie.texte().trim().is_empty() {
+            self.valider();
+        }
+        if !self.occupe || !self.messages_en_attente() {
+            return;
+        }
+        if self.genere.load(Ordering::Relaxed) {
+            self.coupe.store(true, Ordering::Relaxed);
+            self.note = Some((t!("Envoyé maintenant : le modèle s'arrête et lit votre message").to_string(), Instant::now()));
+        } else {
+            self.note = Some((t!("Une action est en cours : votre message sera lu dès qu'elle finit").to_string(), Instant::now()));
+        }
     }
 
     fn valider(&mut self) {

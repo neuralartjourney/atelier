@@ -10,6 +10,7 @@ mod ecran;
 mod console;
 mod moteur;
 mod permissions;
+mod presse_papiers;
 mod render;
 mod session;
 mod shot;

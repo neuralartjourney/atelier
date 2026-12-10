@@ -44,6 +44,91 @@ fn un_message_ecrit_pendant_le_travail_entre_dans_la_conversation() {
     assert!(agent.suite.lock().unwrap().is_empty());
 }
 
+/// Une façade d'essai : tout est permis, rien n'est affiché.
+struct FacadeMuette;
+impl Facade for FacadeMuette {
+    fn emettre(&mut self, _ev: Ev) {}
+    fn demander(&mut self, _d: Demande) -> Decision {
+        Decision::Oui
+    }
+}
+
+#[test]
+fn envoyer_maintenant_coupe_la_reflexion_et_reprend_avec_le_message() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let dossier = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("essais").join("maintenant");
+    std::env::set_var("ATELIER_HOME", &dossier);
+    // Faux serveur : la 1re demande réfléchit pendant 20 s (sauf si on raccroche), la 2e répond aussitôt.
+    let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let adresse = format!("http://{}", ecoute.local_addr().unwrap());
+    let recues: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let r = recues.clone();
+    std::thread::spawn(move || {
+        for flux in ecoute.incoming().flatten() {
+            let r = r.clone();
+            std::thread::spawn(move || {
+                let mut flux = flux;
+                let mut lecteur = BufReader::new(flux.try_clone().unwrap());
+                let mut ligne = String::new();
+                let mut longueur = 0usize;
+                let _ = lecteur.read_line(&mut ligne);
+                loop {
+                    let mut l = String::new();
+                    if lecteur.read_line(&mut l).unwrap_or(0) == 0 || l.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = l.to_lowercase().strip_prefix("content-length:") {
+                        longueur = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut corps = vec![0u8; longueur];
+                let _ = lecteur.read_exact(&mut corps);
+                let numero = {
+                    let mut r = r.lock().unwrap();
+                    r.push(serde_json::from_slice::<Value>(&corps).unwrap_or(Value::Null));
+                    r.len()
+                };
+                let _ = write!(flux, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+                let morceau = |d: Value, fin: Option<&str>| json!({"choices": [{"index": 0, "delta": d, "finish_reason": fin}]});
+                if numero == 1 {
+                    for _ in 0..200 {
+                        if write!(flux, "data: {}\n\n", morceau(json!({"reasoning_content": "je réfléchis "}), None)).is_err() || flux.flush().is_err() {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                }
+                let _ = write!(flux, "data: {}\n\n", morceau(json!({"content": "Compris, je prends le fichier B."}), None));
+                let _ = write!(flux, "data: {}\n\ndata: [DONE]\n\n", morceau(json!({}), Some("stop")));
+            });
+        }
+    });
+    let mut cfg = Config::defaut(std::path::PathBuf::from("."));
+    cfg.base_url = adresse;
+    let mut agent = Agent::nouveau(cfg);
+    // pendant la réflexion, la personne écrit et clique « Maintenant »
+    let (suite, coupe, genere) = (agent.suite.clone(), agent.coupe.clone(), agent.genere.clone());
+    std::thread::spawn(move || {
+        while !genere.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        suite.lock().unwrap().push_back("Prends plutôt le fichier B".to_string());
+        coupe.store(true, Ordering::Relaxed);
+    });
+    let debut = std::time::Instant::now();
+    let reponse = agent.tour("Corrige le fichier A", &mut FacadeMuette).unwrap();
+    assert_eq!(reponse, "Compris, je prends le fichier B.");
+    assert!(debut.elapsed() < std::time::Duration::from_secs(8), "la réflexion a été coupée, pas attendue jusqu'au bout");
+    let recues = recues.lock().unwrap();
+    assert_eq!(recues.len(), 2);
+    let messages = recues[1]["messages"].as_array().unwrap();
+    let personne: Vec<&str> = messages.iter().filter(|m| m["role"] == "user").filter_map(|m| m["content"].as_str()).collect();
+    assert!(personne.iter().any(|t| t.contains("Corrige le fichier A")));
+    assert_eq!(personne.last(), Some(&"Prends plutôt le fichier B"), "le message entre avant la reprise");
+    assert!(!agent.coupe.load(Ordering::Relaxed));
+}
+
 #[test]
 fn une_conversation_supprimee_part_a_la_corbeille_sans_rien_detruire() {
     let dossier = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("essais").join("corbeille");

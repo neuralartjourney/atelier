@@ -183,7 +183,10 @@ un modèle Qwen4. Elle n'a pas été essayée avec d'autres moteurs. Les signale
 - Points d'étape : après 12 étapes avec des outils dans une même demande, l'assistant s'arrête, dit ce qui est fait
   et ce qui reste, et demande s'il continue : un long travail peut ainsi être orienté. `"checkin_rounds": N` dans
   `settings.json` change ce nombre (0 : jamais). Vous pouvez aussi écrire pendant qu'il travaille : votre message est
-  lu entre deux étapes.
+  lu entre deux étapes, ou tout de suite avec « ⚡ Maintenant » (Ctrl+Entrée), qui coupe la réflexion en cours et
+  reprend avec votre message, sans perdre le travail fait.
+- Coller : Ctrl+V d'une capture d'écran (ou de fichiers copiés dans l'Explorateur) la joint au message, comme un
+  fichier déposé ; les images collées sont gardées dans `%USERPROFILE%\.atelier\collages\`.
 - Limites : une commande a 2 minutes par défaut et 10 au plus ; le modèle reçoit au plus 30000 caractères de la
   sortie d'une commande (le reste est gardé dans un fichier) ; un fichier de plus de 262144 octets se lit par
   morceaux ; la liste de fichiers s'arrête à 100 et la recherche à 250 résultats ; la conversation est résumée

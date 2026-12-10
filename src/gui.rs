@@ -33,6 +33,8 @@ const DESSINS_AVANT_IMAGE: u32 = 120;
 /// Ce que la personne a fait dans la fenêtre pendant un dessin ; appliqué une fois le dessin fini.
 enum Action {
     Envoyer,
+    /// Pendant le travail : le message part tout de suite, la réponse en cours est coupée (Ctrl+Entrée).
+    EnvoyerMaintenant,
     Commande(String),
     Reprendre(PathBuf),
     /// Mettre cette conversation à la corbeille d'Atelier.
@@ -960,11 +962,23 @@ impl Fenetre {
                                 }
                             }
                             if entree {
-                                actions.push(Action::Envoyer);
+                                // Ctrl+Entrée pendant le travail : envoyer maintenant
+                                let ctrl = ui.input(|i| i.modifiers.command);
+                                actions.push(if ctrl && self.app.occupe { Action::EnvoyerMaintenant } else { Action::Envoyer });
                             }
                         }
                         if rep.changed() {
                             self.choix_menu = 0;
+                        }
+                        // pendant le travail, un message écrit (ou en attente) peut partir tout de suite
+                        if self.app.occupe && (!self.texte.trim().is_empty() || self.app.messages_en_attente()) {
+                            if ui
+                                .add(egui::Button::new(petit(t!("⚡ Maintenant"), TEXTE)).corner_radius(14).min_size(egui::vec2(28.0, 28.0)))
+                                .on_hover_text(t!("Envoyer maintenant (Ctrl+Entrée) : le modèle s'arrête dans sa réflexion, lit votre message et reprend aussitôt, sans perdre le travail fait"))
+                                .clicked()
+                            {
+                                actions.push(Action::EnvoyerMaintenant);
+                            }
                         }
                         if self.app.occupe && self.texte.trim().is_empty() {
                             if ui.add(egui::Button::new(RichText::new("■").color(TEXTE)).corner_radius(14).min_size(egui::vec2(28.0, 28.0))).on_hover_text(t!("Interrompre (Échap)")).clicked() {
@@ -1054,6 +1068,16 @@ impl Fenetre {
                     self.app.saisie.vider();
                 }
                 self.listes_lues = None;
+                self.focus_voulu = true;
+            }
+            Action::EnvoyerMaintenant => {
+                let texte = std::mem::take(&mut self.texte);
+                self.app.saisie.mettre(texte.trim());
+                self.app.envoyer_maintenant();
+                if !self.app.saisie.car.is_empty() {
+                    self.texte = self.app.saisie.texte();
+                    self.app.saisie.vider();
+                }
                 self.focus_voulu = true;
             }
             Action::Commande(c) => {
@@ -1203,6 +1227,21 @@ impl eframe::App for Fenetre {
         let deposes: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !deposes.is_empty() {
             self.joindre(deposes);
+        }
+        // Ctrl+V : une capture d'écran ou des fichiers copiés sont joints comme des fichiers déposés
+        // (du simple texte, lui, est collé par la zone de saisie elle-même)
+        let coller = ctx.input(|i| {
+            i.events.iter().any(|e| match e {
+                egui::Event::Paste(_) => true,
+                egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } => modifiers.command,
+                _ => false,
+            })
+        });
+        if coller {
+            let colles = crate::presse_papiers::a_joindre(&crate::config::dossier_appli().join("collages"));
+            if !colles.is_empty() {
+                self.joindre(colles);
+            }
         }
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             egui::Area::new(egui::Id::new("depot-de-fichiers")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
