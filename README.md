@@ -133,13 +133,21 @@ engine like it does for Strata. Example with `llama-server` from llama.cpp:
   "model_name": "my-model",
   "port": 8181,
   "max_context": 65536,
-  "engine_command": ["C:\\llama.cpp\\llama-server.exe", "-m", "C:\\models\\my-model.gguf",
+  "engine_command": ["C:\\llama.cpp\\llama-server.exe", "--device", "Vulkan0", "--parallel", "1",
+                     "-m", "C:\\models\\my-model.gguf",
                      "--host", "127.0.0.1", "--port", "8181", "--n-gpu-layers", "999",
                      "--ctx-size", "65536", "--jinja", "--reasoning-format", "deepseek"]
 }
 ```
 
 Use the same port as your Strata model (8181 by default): only one model runs at a time.
+
+Which `llama-server`: take the build for your card from the
+[llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases): **CUDA** for NVIDIA, **Vulkan** (or HIP) for AMD.
+Check `--device` with `llama-server --list-devices`: if the processor has its own graphics, the Vulkan build sees it
+too and, without `--device`, spreads the model over both; the model then runs several times slower (measured here:
+4.7 instead of the expected 30 tokens per second). With the CUDA build, write `CUDA0`, or leave `--device` out.
+`--parallel 1` keeps the memory for one conversation instead of four.
 
 ## Dictation (optional)
 

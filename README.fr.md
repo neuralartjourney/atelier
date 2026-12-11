@@ -140,13 +140,21 @@ moteur comme il le fait pour Strata. Exemple avec `llama-server` de llama.cpp :
   "model_name": "mon-modele",
   "port": 8181,
   "max_context": 65536,
-  "engine_command": ["C:\\llama.cpp\\llama-server.exe", "-m", "C:\\modeles\\mon-modele.gguf",
+  "engine_command": ["C:\\llama.cpp\\llama-server.exe", "--device", "Vulkan0", "--parallel", "1",
+                     "-m", "C:\\modeles\\mon-modele.gguf",
                      "--host", "127.0.0.1", "--port", "8181", "--n-gpu-layers", "999",
                      "--ctx-size", "65536", "--jinja", "--reasoning-format", "deepseek"]
 }
 ```
 
 Gardez le même port que votre modèle Strata (8181 par défaut) : un seul modèle tourne à la fois.
+
+Quel `llama-server` : prenez la version pour votre carte dans les
+[versions de llama.cpp](https://github.com/ggml-org/llama.cpp/releases) : **CUDA** pour NVIDIA, **Vulkan** (ou HIP)
+pour AMD. Vérifiez `--device` avec `llama-server --list-devices` : si le processeur a sa propre puce graphique, la
+version Vulkan la voit aussi et, sans `--device`, répartit le modèle sur les deux ; il tourne alors plusieurs fois plus
+lentement (mesuré ici : 4,7 au lieu des 30 jetons par seconde attendus). Avec la version CUDA, écrivez `CUDA0`, ou
+retirez `--device`. `--parallel 1` garde la mémoire pour une seule conversation au lieu de quatre.
 
 ## La dictée (facultatif)
 
