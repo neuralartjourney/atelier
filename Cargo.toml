@@ -1,6 +1,6 @@
 [package]
 name = "atelier"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Assistant de code local, en fenêtre ou en terminal, branché sur un modèle servi par Strata"
 license = "MIT"
