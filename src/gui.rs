@@ -1037,11 +1037,24 @@ impl Fenetre {
                             if liste.is_empty() {
                                 ui.label(petit(t!("aucun autre modèle trouvé"), SOMBRE));
                             }
+                            let externe = self.app.cfg.externe.is_some();
                             for (chemin, nom) in liste {
-                                let actuel = chemin == self.app.cfg.strata_config;
+                                let actuel = chemin == self.app.cfg.strata_config && !externe;
                                 if ui.selectable_label(actuel, nom).clicked() && !actuel {
                                     actions.push(Action::Commande(format!("/modele {}", chemin.display())));
                                 }
+                            }
+                            // les modèles de LM Studio et d'Ollama : cherchés seulement quand on clique
+                            ui.separator();
+                            ui.label(petit(t!("LM Studio et Ollama"), SOMBRE));
+                            for (i, (programme, adresse, modele)) in self.app.externes.iter().enumerate() {
+                                let actuel = externe && self.app.cfg.base_url == *adresse && self.app.cfg.model == *modele;
+                                if ui.selectable_label(actuel, format!("{} · {programme}", crate::config::nom_court(modele))).clicked() && !actuel {
+                                    actions.push(Action::Commande(format!("/externe {}", i + 1)));
+                                }
+                            }
+                            if ui.button(t!("Chercher les modèles de LM Studio et d'Ollama")).clicked() {
+                                actions.push(Action::Commande("/externe".to_string()));
                             }
                         });
                     });

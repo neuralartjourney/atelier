@@ -118,6 +118,36 @@ réglage du moteur, dans `%USERPROFILE%\.atelier\settings.json` :
 | sans question | ce qui est permis d'avance ; le reste est refusé sans vous déranger |
 | tout autorisé | tout (`--dangerously-skip-permissions`, à vos risques) |
 
+## LM Studio ou Ollama à la place de Strata (facultatif)
+
+Atelier peut aussi utiliser un modèle qui tourne dans LM Studio ou Ollama. Ouvrez le programme et chargez un modèle
+(dans LM Studio : onglet « Developer », puis « Start server »). Dans Atelier, ouvrez le menu du modèle (en bas à
+droite) et cliquez sur **Chercher les modèles de LM Studio et d'Ollama**, ou tapez `/externe`. Choisissez un modèle :
+la conversation continue avec lui, et le choix est gardé pour la prochaine fois. Atelier ne lance alors plus de moteur
+(celui de Strata qu'il avait lancé est arrêté, pour libérer la carte graphique). Pour revenir à Strata, choisissez un
+de ses modèles dans le même menu.
+
+Dans Ollama, réglez la longueur du contexte à 32k au moins dans ses réglages, sinon il oublie le début de la
+conversation.
+
+Atelier peut aussi lancer lui-même un autre moteur, sans ouvrir LM Studio : mettez un fichier `.json` par modèle dans
+`%USERPROFILE%\.atelier\modeles\`. Le modèle apparaît alors dans le menu du modèle, et Atelier lance et arrête son
+moteur comme il le fait pour Strata. Exemple avec `llama-server` de llama.cpp :
+
+```json
+{
+  "display_name": "Mon modèle",
+  "model_name": "mon-modele",
+  "port": 8181,
+  "max_context": 65536,
+  "engine_command": ["C:\\llama.cpp\\llama-server.exe", "-m", "C:\\modeles\\mon-modele.gguf",
+                     "--host", "127.0.0.1", "--port", "8181", "--n-gpu-layers", "999",
+                     "--ctx-size", "65536", "--jinja", "--reasoning-format", "deepseek"]
+}
+```
+
+Gardez le même port que votre modèle Strata (8181 par défaut) : un seul modèle tourne à la fois.
+
 ## La dictée (facultatif)
 
 Cliquez sur le micro à côté du « + », sous la zone de saisie, ou appuyez sur F2, et parlez : le texte s'écrit dans la
@@ -178,7 +208,7 @@ un modèle Qwen4. Elle n'a pas été essayée avec d'autres moteurs. Les signale
   fermant. `/arreter` libère la carte graphique sans fermer l'appli, `/demarrer` relance le moteur, `/etat` dit où
   il en est. Avec `--no-engine`, Atelier se branche seulement sur un serveur déjà là
   (`atelier --no-engine --base-url http://127.0.0.1:8181`) ; le serveur doit répondre à `/health` et à
-  `/v1/chat/completions`. Si un programme de la liste `busy_processes` est ouvert (un jeu, par exemple), le moteur
+  `/v1/chat/completions` (ou à `/v1/models`, comme LM Studio et Ollama). Si un programme de la liste `busy_processes` est ouvert (un jeu, par exemple), le moteur
   n'est pas lancé. Ce que le moteur écrit pendant son démarrage est gardé dans `%USERPROFILE%\.atelier\moteur.log`.
 - Strata installé par « Strata Terminal » marche tel quel : Atelier prend son `python\python.exe`, et le dossier
   `current` qui suit ses mises à jour. Le serveur qu'Atelier lance lui-même n'écoute que sur cet ordinateur

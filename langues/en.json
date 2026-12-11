@@ -506,5 +506,15 @@
  "Envoyer maintenant (Ctrl+Entrée) : le modèle s'arrête dans sa réflexion, lit votre message et reprend aussitôt, sans perdre le travail fait": "Send now (Ctrl+Enter): the model stops its thinking, reads your message and resumes at once, without losing the work done",
  "Envoyé maintenant : le modèle s'arrête et lit votre message": "Sent now: the model stops and reads your message",
  "Une action est en cours : votre message sera lu dès qu'elle finit": "An action is running: your message will be read as soon as it finishes",
- "Le serveur de Strata demande une clé d'accès. Indiquez-la dans les réglages d'Atelier (« api_key »), ou arrêtez le Strata lancé à part (strata launch --stop) pour qu'Atelier lance le sien.": "The Strata server asks for an access key. Put it in Atelier's settings (\"api_key\"), or stop the Strata started separately (strata launch --stop) so that Atelier starts its own."
+ "Le serveur de Strata demande une clé d'accès. Indiquez-la dans les réglages d'Atelier (« api_key »), ou arrêtez le Strata lancé à part (strata launch --stop) pour qu'Atelier lance le sien.": "The Strata server asks for an access key. Put it in Atelier's settings (\"api_key\"), or stop the Strata started separately (strata launch --stop) so that Atelier starts its own.",
+ "utiliser un modèle de LM Studio ou d'Ollama": "use a model from LM Studio or Ollama",
+ "autre programme": "other program",
+ "Ni LM Studio ni Ollama ne répondent. Ouvrez l'un des deux et chargez un modèle (dans LM Studio : onglet « Developer », puis « Start server »), puis recommencez.": "Neither LM Studio nor Ollama is answering. Open one of them and load a model (in LM Studio: \"Developer\" tab, then \"Start server\"), then try again.",
+ "Modèles trouvés dans LM Studio et Ollama. Tapez /externe suivi du numéro ; la conversation continue avec le nouveau modèle :\n{liste}": "Models found in LM Studio and Ollama. Type /external followed by the number; the conversation continues with the new model:\n{liste}",
+ "Modèle introuvable : « {choix} ». Tapez /externe pour la liste.": "Model not found: \"{choix}\". Type /external for the list.",
+ "Atelier utilise maintenant {modele} dans {programme}. La conversation continue telle quelle. Pour revenir à Strata, choisissez un de ses modèles dans /modele.": "Atelier now uses {modele} in {programme}. The conversation continues as is. To go back to Strata, pick one of its models with /model.",
+ "\nDans Ollama, réglez la longueur du contexte à 32k au moins (dans ses réglages) : sinon il oublie le début de la conversation.": "\nIn Ollama, set the context length to at least 32k (in its settings): otherwise it forgets the start of the conversation.",
+ "\nLe modèle tourne dans {programme} : Atelier ne lance ni n'arrête ce programme.": "\nThe model runs in {programme}: Atelier neither starts nor stops that program.",
+ "LM Studio et Ollama": "LM Studio and Ollama",
+ "Chercher les modèles de LM Studio et d'Ollama": "Find LM Studio and Ollama models"
 }

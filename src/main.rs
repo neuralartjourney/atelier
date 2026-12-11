@@ -305,6 +305,12 @@ fn repondre_et_quitter(cfg: Config, o: &Options, mut demande: String) -> i32 {
             agent.cfg.max_context = s.max_context;
         }
     }
+    // un serveur qui ne dit pas son modèle (LM Studio, Ollama) : le premier de sa liste
+    if agent.cfg.model.is_empty() {
+        if let Some(m) = api::lister_modeles(&agent.cfg.base_url, std::time::Duration::from_millis(1500)).and_then(|l| l.into_iter().next()) {
+            agent.cfg.model = m;
+        }
+    }
     if o.continuer {
         if let Some(r) = session::lister(&agent.cfg.cwd).first() {
             agent.reprendre(&r.fichier);

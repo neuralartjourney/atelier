@@ -113,6 +113,34 @@ Escape interrupts the work in progress, or answers "No" to an approval request. 
 | no questions | what was allowed in advance; the rest is refused without disturbing you |
 | everything allowed | everything (`--dangerously-skip-permissions`, at your own risk) |
 
+## LM Studio or Ollama instead of Strata (optional)
+
+Atelier can also use a model running in LM Studio or Ollama. Open the program and load a model (in LM Studio:
+"Developer" tab, then "Start server"). In Atelier, open the model menu (bottom right) and click
+**Find LM Studio and Ollama models**, or type `/external`. Pick a model: the conversation continues with it, and the
+choice is kept for the next time. Atelier then starts no engine of its own (the Strata engine it had started is
+stopped, to free the graphics card). To go back to Strata, pick one of its models in the same menu.
+
+In Ollama, set the context length to at least 32k in its settings, or it forgets the start of the conversation.
+
+Atelier can also start another engine itself, without LM Studio being open: put one `.json` file per model in
+`%USERPROFILE%\.atelier\modeles\`. The model then shows up in the model menu, and Atelier starts and stops its
+engine like it does for Strata. Example with `llama-server` from llama.cpp:
+
+```json
+{
+  "display_name": "My model",
+  "model_name": "my-model",
+  "port": 8181,
+  "max_context": 65536,
+  "engine_command": ["C:\\llama.cpp\\llama-server.exe", "-m", "C:\\models\\my-model.gguf",
+                     "--host", "127.0.0.1", "--port", "8181", "--n-gpu-layers", "999",
+                     "--ctx-size", "65536", "--jinja", "--reasoning-format", "deepseek"]
+}
+```
+
+Use the same port as your Strata model (8181 by default): only one model runs at a time.
+
 ## Dictation (optional)
 
 Click the microphone next to "+" under the input box, or press F2, and speak: the text is written in the input box
@@ -171,7 +199,7 @@ It has not been tried with other engines. Bug reports are welcome.
   when closing. `/arreter` frees the graphics card without closing the app, `/demarrer` starts the engine again,
   `/etat` says where it stands. With `--no-engine`, Atelier only connects to a server that is already there
   (`atelier --no-engine --base-url http://127.0.0.1:8181`); the server must answer `/health` and
-  `/v1/chat/completions`. If a program listed in `busy_processes` is open (a game, for instance), the engine is not
+  `/v1/chat/completions` (or `/v1/models`, like LM Studio and Ollama). If a program listed in `busy_processes` is open (a game, for instance), the engine is not
   started. What the engine writes while starting is kept in `%USERPROFILE%\.atelier\moteur.log`.
 - Strata installed by "Strata Terminal" works as is: Atelier uses its `python\python.exe`, and the `current` folder
   that follows its updates. The server Atelier starts itself listens only on this computer (`--host 127.0.0.1`).

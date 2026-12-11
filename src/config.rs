@@ -114,6 +114,9 @@ pub struct Config {
     pub voix_exe: Option<PathBuf>,
     pub voix_modele: Option<PathBuf>,
     pub voix_langue: Option<String>,
+    /// Le modèle vient d'un autre programme que Strata (LM Studio, Ollama...) : son nom. Atelier ne lance alors
+    /// aucun moteur (réglage « external_engine »).
+    pub externe: Option<String>,
 }
 
 pub fn dossier_utilisateur() -> PathBuf {
@@ -157,19 +160,33 @@ pub fn retenir_modele(strata_config: &Path) {
     retenir_reglage("strata_config", &strata_config.to_string_lossy());
 }
 
+/// Le dossier des modèles propres à Atelier : un fichier .json par modèle, avec la commande qui lance son moteur
+/// (« engine_command », par exemple llama-server de llama.cpp), son port, son nom et la taille de sa mémoire.
+pub fn dossier_modeles() -> PathBuf {
+    dossier_appli().join("modeles")
+}
+
 /// Les modèles qu'Atelier sait lancer : les réglages de Strata (« strata-*.json ») rangés à côté de celui en service,
-/// sur le même port (le guetteur du serveur écoute ce port). Liste de (réglage, nom affiché), triée par nom.
+/// et les fichiers du dossier `modeles` d'Atelier ; tous sur le même port (le guetteur du serveur écoute ce port).
+/// Liste de (réglage, nom affiché), triée par nom.
 pub fn modeles_disponibles(cfg: &Config) -> Vec<(PathBuf, String)> {
-    let Some(dossier) = cfg.strata_config.parent().filter(|d| !d.as_os_str().is_empty()) else { return Vec::new() };
     let port = cfg.base_url.rsplit(':').next().and_then(|p| p.trim_end_matches('/').parse::<u64>().ok()).unwrap_or(PORT_DEFAUT);
-    let Ok(lecture) = std::fs::read_dir(dossier) else { return Vec::new() };
-    let mut liste: Vec<(PathBuf, String)> = lecture
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            let nom = p.file_name().map(|f| f.to_string_lossy().to_lowercase()).unwrap_or_default();
-            nom.starts_with("strata-") && nom.ends_with(".json")
-        })
+    let mut fichiers: Vec<PathBuf> = Vec::new();
+    if let Some(dossier) = cfg.strata_config.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Ok(lecture) = std::fs::read_dir(dossier) {
+            fichiers.extend(lecture.filter_map(Result::ok).map(|e| e.path()).filter(|p| {
+                let nom = p.file_name().map(|f| f.to_string_lossy().to_lowercase()).unwrap_or_default();
+                nom.starts_with("strata-") && nom.ends_with(".json")
+            }));
+        }
+    }
+    if let Ok(lecture) = std::fs::read_dir(dossier_modeles()) {
+        fichiers.extend(
+            lecture.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))),
+        );
+    }
+    let mut liste: Vec<(PathBuf, String)> = fichiers
+        .into_iter()
         .filter_map(|p| {
             let v = lire_json(&p)?;
             v.get("model_name")?.as_str()?;
@@ -184,7 +201,53 @@ pub fn modeles_disponibles(cfg: &Config) -> Vec<(PathBuf, String)> {
     liste
 }
 
+/// Les autres programmes qu'Atelier sait trouver tout seul, à leur adresse habituelle.
+pub const MOTEURS_EXTERNES: [(&str, &str); 2] = [("LM Studio", "http://127.0.0.1:1234"), ("Ollama", "http://127.0.0.1:11434")];
+
+/// Les modèles proposés par LM Studio et Ollama s'ils sont ouverts : liste de (programme, adresse, modèle).
+/// Ne fait travailler aucun modèle.
+pub fn chercher_moteurs_externes() -> Vec<(String, String, String)> {
+    let mut trouves = Vec::new();
+    for (programme, adresse) in MOTEURS_EXTERNES {
+        for modele in crate::api::lister_modeles(adresse, std::time::Duration::from_millis(1500)).unwrap_or_default() {
+            trouves.push((programme.to_string(), adresse.to_string(), modele));
+        }
+    }
+    trouves
+}
+
+/// Le nom d'un modèle tel qu'on l'affiche : sans le dossier, sans « .gguf » ni « -00001-of-00002 ».
+pub fn nom_court(modele: &str) -> String {
+    let nom = modele.rsplit(['/', '\\']).next().unwrap_or(modele);
+    let nom = nom.strip_suffix(".gguf").unwrap_or(nom);
+    match nom.rfind("-of-") {
+        Some(i) if nom[i + 4..].chars().all(|c| c.is_ascii_digit()) && nom[..i].rsplit('-').next().is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())) => {
+            let debut = &nom[..i];
+            debut[..debut.rfind('-').unwrap_or(debut.len())].to_string()
+        }
+        _ => nom.to_string(),
+    }
+}
+
+/// Retient (ou oublie, avec None) le modèle d'un autre programme pour les prochaines ouvertures.
+pub fn retenir_moteur_externe(choix: Option<(&str, &str, &str)>) {
+    modifier_reglages(|o| match choix {
+        Some((programme, adresse, modele)) => {
+            o.insert("external_engine".to_string(), serde_json::json!({"name": programme, "base_url": adresse, "model": modele}));
+        }
+        None => {
+            o.remove("external_engine");
+        }
+    });
+}
+
 fn retenir_reglage(cle: &str, valeur: &str) {
+    modifier_reglages(|o| {
+        o.insert(cle.to_string(), Value::String(valeur.to_string()));
+    });
+}
+
+fn modifier_reglages(changer: impl FnOnce(&mut serde_json::Map<String, Value>)) {
     let dossier = dossier_appli();
     let fichier = dossier.join("settings.json");
     let mut reglages = match lire_json(&fichier) {
@@ -193,7 +256,9 @@ fn retenir_reglage(cle: &str, valeur: &str) {
         _ if fichier.exists() => return,
         _ => serde_json::json!({}),
     };
-    reglages[cle] = Value::String(valeur.to_string());
+    if let Some(o) = reglages.as_object_mut() {
+        changer(o);
+    }
     if std::fs::create_dir_all(&dossier).is_ok() {
         if let Ok(texte) = serde_json::to_string_pretty(&reglages) {
             let _ = std::fs::write(fichier, texte);
@@ -276,6 +341,7 @@ impl Config {
             voix_exe: None,
             voix_modele: None,
             voix_langue: None,
+            externe: None,
         }
     }
 
@@ -323,6 +389,17 @@ impl Config {
                 self.moteur_cwd = Some(dossier);
             }
         }
+        // un modèle d'Atelier : la commande de son moteur telle quelle (llama-server...), lancée depuis son dossier
+        if let Some(liste) = v.get("engine_command").and_then(Value::as_array) {
+            let cmd: Vec<String> = liste.iter().filter_map(Value::as_str).map(str::to_string).collect();
+            if !cmd.is_empty() {
+                self.moteur_cwd = Path::new(&cmd[0]).parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf);
+                self.moteur_cmd = Some(cmd);
+            }
+        }
+        if let Some(n) = v.get("max_context").and_then(Value::as_u64).filter(|n| *n > 0) {
+            self.max_context = n;
+        }
         if let Some(args) = v.get("args").and_then(Value::as_array) {
             let mut it = args.iter();
             while let Some(a) = it.next() {
@@ -338,6 +415,12 @@ impl Config {
     /// Passe à un autre réglage de Strata : nouveau modèle, nouvelle commande de lancement, nouvelle taille de mémoire.
     /// Le reste (dossier, mode, permissions, effort s'il n'est pas fixé par Strata) ne change pas.
     pub fn changer_modele(&mut self, strata_config: PathBuf) {
+        if self.externe.take().is_some() {
+            // retour à Strata : Atelier lance de nouveau le moteur, sauf si les réglages disent le contraire
+            self.moteur_auto = lire_json(&dossier_appli().join("settings.json"))
+                .and_then(|v| v.get("auto_engine").and_then(Value::as_bool))
+                .unwrap_or(true);
+        }
         self.strata_config = strata_config;
         self.model = String::new();
         self.nom_affiche = t!("modèle local").to_string();
@@ -346,6 +429,18 @@ impl Config {
         self.moteur_cwd = None;
         self.appliquer_strata();
         crate::api::regler_cle(self.cle_api());
+    }
+
+    /// Passe au modèle d'un autre programme (LM Studio, Ollama...) déjà lancé : Atelier ne lance plus de moteur.
+    pub fn passer_au_moteur_externe(&mut self, programme: &str, adresse: &str, modele: &str) {
+        self.base_url = adresse.trim_end_matches('/').to_string();
+        self.model = modele.to_string();
+        self.nom_affiche = format!("{} · {programme}", nom_court(modele));
+        self.max_context = CONTEXTE_DEFAUT;
+        self.moteur_auto = false;
+        self.moteur_cmd = None;
+        self.moteur_cwd = None;
+        self.externe = Some(programme.to_string());
     }
 
     /// La clé à envoyer au serveur, dans l'ordre : réglage d'Atelier « api_key », variable STRATA_API_KEY, réglage
@@ -424,6 +519,14 @@ impl Config {
         }
         if let Some(l) = v.get("language").and_then(Value::as_str).filter(|l| !l.trim().is_empty()) {
             self.langue = Some(l.trim().to_string());
+        }
+        if let Some(e) = v.get("external_engine").filter(|e| e.is_object()) {
+            let texte = |cle: &str| e.get(cle).and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let (programme, adresse, modele) = (texte("name"), texte("base_url"), texte("model"));
+            if !adresse.is_empty() {
+                let programme = if programme.is_empty() { t!("autre programme").to_string() } else { programme };
+                self.passer_au_moteur_externe(&programme, &adresse, &modele);
+            }
         }
         if let Some(m) = v.get("mode").and_then(Value::as_str).and_then(Mode::depuis) {
             self.mode = m;
@@ -532,6 +635,45 @@ mod essais_changement_de_modele {
         cfg.api_key = Some("none".to_string());
         assert_eq!(cfg.cle_api(), None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn le_modele_de_lm_studio_retenu_dans_les_reglages_coupe_le_lancement_de_strata() {
+        let dossier = std::env::temp_dir().join(format!("atelier-essai-externe-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).unwrap();
+        let reglages = reglage(&dossier, "settings.json", serde_json::json!({
+            "external_engine": {"name": "LM Studio", "base_url": "http://127.0.0.1:1234/", "model": "qwen3-8b"}
+        }));
+        let mut c = Config::defaut(dossier.clone());
+        c.appliquer_reglages(&reglages);
+        assert_eq!(c.base_url, "http://127.0.0.1:1234");
+        assert_eq!(c.model, "qwen3-8b");
+        assert_eq!(c.externe.as_deref(), Some("LM Studio"));
+        assert!(!c.moteur_auto && c.moteur_cmd.is_none());
+        assert!(c.nom_affiche.contains("qwen3-8b"));
+        assert_eq!(nom_court("qwen4-35b-a3b-abliterated-ud-gguf/ud-iq4_xs/qwen4-35b-a3b-ud-iq4_xs-00001-of-00002.gguf"), "qwen4-35b-a3b-ud-iq4_xs");
+        assert_eq!(nom_court("qwen3:8b"), "qwen3:8b");
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn un_modele_d_atelier_lance_son_propre_moteur() {
+        let dossier = std::env::temp_dir().join(format!("atelier-essai-modele-propre-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).unwrap();
+        let fichier = reglage(&dossier, "qwen38.json", serde_json::json!({
+            "display_name": "Qwen3.8 27B", "model_name": "qwen38-27b", "port": 8181, "max_context": 65536,
+            "engine_command": ["F:\\Outils\\llama-server-vulkan\\llama-server.exe", "-m", "modele.gguf", "--port", "8181"]
+        }));
+        let mut c = Config::defaut(dossier.clone());
+        c.changer_modele(fichier);
+        assert_eq!(c.nom_affiche, "Qwen3.8 27B");
+        assert_eq!(c.model, "qwen38-27b");
+        assert_eq!(c.max_context, 65536);
+        assert_eq!(c.base_url, "http://127.0.0.1:8181");
+        let cmd = c.moteur_cmd.clone().unwrap();
+        assert!(cmd[0].ends_with("llama-server.exe") && cmd.contains(&"modele.gguf".to_string()));
+        assert_eq!(c.moteur_cwd.as_deref(), Some(Path::new("F:\\Outils\\llama-server-vulkan")));
+        let _ = std::fs::remove_dir_all(&dossier);
     }
 
     #[test]

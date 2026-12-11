@@ -98,10 +98,19 @@ pub fn agent_http(lecture: Duration) -> ureq::Agent {
 }
 
 /// Demande au serveur s'il est prêt. Ne fait pas travailler le modèle.
+/// LM Studio et Ollama n'ont pas la page « /health » de Strata (LM Studio y répond par une erreur) : s'ils donnent
+/// leur liste de modèles, ils sont prêts.
 pub fn sante(base_url: &str, delai: Duration) -> Option<Sante> {
     let agent = ureq::AgentBuilder::new().timeout(delai).build();
-    let rep = agent.get(&format!("{base_url}/health")).call().ok()?;
-    let v: Value = serde_json::from_reader(rep.into_reader()).ok()?;
+    let lue = match agent.get(&format!("{base_url}/health")).call() {
+        Ok(rep) => serde_json::from_reader::<_, Value>(rep.into_reader()).ok(),
+        // llama.cpp (llama-server) répond « 503 » tant qu'il charge le modèle : il est là, pas encore prêt
+        Err(ureq::Error::Status(503, _)) => return Some(Sante { charge: false, ..Sante::default() }),
+        Err(_) => None,
+    };
+    let Some(v) = lue.filter(|v| v.is_object() && v.get("error").is_none()) else {
+        return lister_modeles(base_url, delai).map(|_| Sante { charge: true, ..Sante::default() });
+    };
     let images = match v.get("vision") {
         Some(Value::Bool(b)) => *b,
         Some(o) => o.get("enabled").and_then(Value::as_bool).unwrap_or(false),
@@ -113,6 +122,23 @@ pub fn sante(base_url: &str, delai: Duration) -> Option<Sante> {
         charge: v.get("loaded").and_then(Value::as_bool).unwrap_or(true),
         images,
     })
+}
+
+/// Les modèles que propose un serveur « comme OpenAI » (LM Studio, Ollama, llama.cpp...) : sa page « /v1/models ».
+/// Les modèles qui ne savent pas discuter (« embed... ») sont écartés. Rien si le serveur ne répond pas.
+pub fn lister_modeles(base_url: &str, delai: Duration) -> Option<Vec<String>> {
+    let agent = ureq::AgentBuilder::new().timeout(delai).build();
+    let rep = agent.get(&format!("{base_url}/v1/models")).call().ok()?;
+    let v: Value = serde_json::from_reader(rep.into_reader()).ok()?;
+    let liste = v.get("data")?.as_array()?;
+    Some(
+        liste
+            .iter()
+            .filter_map(|m| m.get("id").and_then(Value::as_str))
+            .filter(|id| !id.to_lowercase().contains("embed"))
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 fn message_erreur(corps: &str) -> String {
@@ -324,9 +350,52 @@ pub fn demander_simple(
     annule: &Arc<AtomicBool>,
     sur: &mut dyn FnMut(Flux),
 ) -> Result<Reponse, ErreurApi> {
-    let mut corps = json!({ "messages": messages, "stream": true, "reasoning_effort": effort, "return_progress": true });
+    let mut corps = json!({ "messages": messages, "stream": true, "return_progress": true });
+    // sans effort (moteur autre que Strata), rien n'est demandé : Ollama refuse la réflexion aux modèles qui n'en ont pas
+    if !effort.is_empty() {
+        corps["reasoning_effort"] = json!(effort);
+    }
     if !modele.is_empty() {
         corps["model"] = json!(modele);
     }
     discuter(agent, base_url, &corps, annule, sur)
+}
+
+#[cfg(test)]
+mod essais_moteur_externe {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// Un faux LM Studio : pas de page « /health », une liste de modèles sur « /v1/models ».
+    fn faux_lm_studio() -> String {
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresse = format!("http://{}", ecoute.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for flux in ecoute.incoming().flatten().take(8) {
+                let mut flux = flux;
+                let mut tampon = [0u8; 2048];
+                let n = flux.read(&mut tampon).unwrap_or(0);
+                let demande = String::from_utf8_lossy(&tampon[..n]).to_string();
+                let (etat, corps) = if demande.starts_with("GET /v1/models") {
+                    ("200 OK", r#"{"object":"list","data":[{"id":"qwen3-8b"},{"id":"text-embedding-nomic-embed-text-v1.5"},{"id":"gemma-3-12b"}]}"#)
+                } else {
+                    // comme LM Studio : « 200 » avec une erreur dans le corps
+                    ("200 OK", r#"{"error":"Unexpected endpoint or method. (GET /health)"}"#)
+                };
+                let _ = write!(flux, "HTTP/1.1 {etat}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corps}", corps.len());
+            }
+        });
+        adresse
+    }
+
+    #[test]
+    fn lm_studio_ou_ollama_sont_reconnus_par_leur_liste_de_modeles() {
+        let adresse = faux_lm_studio();
+        let liste = lister_modeles(&adresse, Duration::from_secs(2)).unwrap();
+        assert_eq!(liste, vec!["qwen3-8b".to_string(), "gemma-3-12b".to_string()]);
+        let s = sante(&adresse, Duration::from_secs(2)).expect("le serveur doit être vu comme prêt");
+        assert!(s.charge);
+        assert!(s.modele.is_empty(), "le modèle choisi par la personne ne doit pas être remplacé");
+        assert!(sante("http://127.0.0.1:9", Duration::from_millis(300)).is_none());
+    }
 }

@@ -407,9 +407,12 @@ impl Agent {
         let mut corps = json!({
             "messages": tout,
             "stream": true,
-            "reasoning_effort": self.cfg.effort,
             "return_progress": true,
         });
+        // LM Studio, Ollama : l'effort de réflexion n'est pas envoyé (Ollama refuse la réflexion aux modèles qui n'en ont pas)
+        if self.cfg.externe.is_none() {
+            corps["reasoning_effort"] = json!(self.cfg.effort);
+        }
         let outils = self.outils(profondeur);
         if !outils.is_empty() {
             corps["tools"] = Value::Array(outils);
@@ -734,7 +737,13 @@ impl Agent {
             let mut envoi = vec![json!({"role": "system", "content": self.systeme})];
             envoi.extend(a_resumer.iter().cloned());
             envoi.push(json!({"role": "user", "content": consigne_resume()}));
-            let effort = if self.cfg.effort == "off" { "off" } else { "low" };
+            let effort = if self.cfg.externe.is_some() {
+                ""
+            } else if self.cfg.effort == "off" {
+                "off"
+            } else {
+                "low"
+            };
             match api::demander_simple(&self.http, &self.cfg.base_url, &self.cfg.model, envoi, effort, &self.annule, &mut |flux| {
                 if let Flux::Lecture { fait, total } = flux {
                     f.emettre(Ev::Lecture { fait, total });

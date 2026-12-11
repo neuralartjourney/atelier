@@ -28,7 +28,7 @@ pub use gui::ouvrir as ouvrir_fenetre;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Les commandes « / », avec leur explication.
-pub const COMMANDES: [(&str, &str); 22] = [
+pub const COMMANDES: [(&str, &str); 23] = [
     ("/aide", tn!("les commandes et les touches")),
     ("/nouveau", tn!("repartir d'une conversation vide")),
     ("/reprendre", tn!("rouvrir une conversation passée")),
@@ -46,6 +46,7 @@ pub const COMMANDES: [(&str, &str); 22] = [
     ("/demarrer", tn!("lancer le moteur du modèle")),
     ("/arreter", tn!("arrêter le moteur pour libérer la carte graphique")),
     ("/modele", tn!("changer de modèle en gardant la conversation")),
+    ("/externe", tn!("utiliser un modèle de LM Studio ou d'Ollama")),
     ("/dossier", tn!("changer de dossier de travail")),
     ("/permissions", tn!("voir les règles d'accord en cours")),
     ("/reflexion", tn!("montrer ou cacher la réflexion du modèle")),
@@ -190,6 +191,8 @@ fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>) {
                 agent.cfg.strata_config = c.strata_config;
                 agent.cfg.moteur_cmd = c.moteur_cmd;
                 agent.cfg.moteur_cwd = c.moteur_cwd;
+                agent.cfg.moteur_auto = c.moteur_auto;
+                agent.cfg.externe = c.externe;
             }
             Cmd::Rembobiner { rang, texte } => match agent.rembobiner(rang, &texte) {
                 Some(retire) => {
@@ -334,6 +337,10 @@ pub struct App {
     tx_cmd: Sender<Cmd>,
     rx_msg: Receiver<Msg>,
     tx_msg: Sender<Msg>,
+    /// L'adresse que la surveillance du serveur interroge (elle change si l'on passe à LM Studio ou Ollama).
+    adresse: Arc<Mutex<String>>,
+    /// Les modèles trouvés dans LM Studio et Ollama à la dernière recherche : (programme, adresse, modèle).
+    externes: Vec<(String, String, String)>,
 }
 
 impl App {
@@ -348,6 +355,7 @@ impl App {
         let (tx_msg, rx_msg) = mpsc::channel();
         let tx = tx_msg.clone();
         std::thread::spawn(move || fil_agent(agent, rx_cmd, tx));
+        let adresse = Arc::new(Mutex::new(cfg.base_url.clone()));
         App {
             cfg,
             blocs: Vec::new(),
@@ -381,6 +389,8 @@ impl App {
             tx_cmd,
             rx_msg,
             tx_msg,
+            adresse,
+            externes: Vec::new(),
         }
     }
 
@@ -503,8 +513,9 @@ impl App {
     /// Lance la surveillance du serveur : une question légère toutes les quelques secondes.
     pub fn surveiller_serveur(&self) {
         let tx = self.tx_msg.clone();
-        let url = self.cfg.base_url.clone();
+        let adresse = self.adresse.clone();
         std::thread::spawn(move || loop {
+            let url = adresse.lock().unwrap().clone();
             let s = api::sante(&url, Duration::from_millis(1500));
             if tx.send(Msg::Sante(s)).is_err() {
                 return;
@@ -945,6 +956,10 @@ impl App {
                     None => t!("Le moteur ne répond pas à {url}. Tapez /demarrer pour le lancer.", url = self.cfg.base_url),
                 };
                 let lancement = match &self.cfg.moteur_cmd {
+                    _ if self.cfg.externe.is_some() => t!(
+                        "\nLe modèle tourne dans {programme} : Atelier ne lance ni n'arrête ce programme.",
+                        programme = self.cfg.externe.clone().unwrap_or_default()
+                    ),
                     Some(c) if self.moteur.is_some() => t!("\nCe moteur a été lancé par Atelier et sera arrêté à sa fermeture ({commande}).", commande = c[0]),
                     Some(c) => t!("\nPour le lancer, Atelier utilise : {commande}", commande = c.join(" ")),
                     None => t!("\nAtelier ne sait pas lancer le moteur ici (réglage de Strata introuvable).").to_string(),
@@ -1037,6 +1052,7 @@ impl App {
                 }
             }
             "/modele" | "/model" => self.choisir_modele(reste),
+            "/externe" | "/external" => self.choisir_externe(reste),
             "/rembobiner" | "/rewind" | "/revenir" => self.rembobiner(reste),
             "/supprimer" | "/delete" => {
                 if self.libre() {
@@ -1132,7 +1148,8 @@ impl App {
             self.info(t!("Modèle introuvable : « {choix} ». Tapez /modele pour la liste.", choix = choix.trim()));
             return;
         };
-        if chemin == self.cfg.strata_config {
+        let depuis_externe = self.cfg.externe.is_some();
+        if chemin == self.cfg.strata_config && !depuis_externe {
             self.info(t!("{nom} est déjà en service.", nom = nom));
             return;
         }
@@ -1140,15 +1157,19 @@ impl App {
             self.info(t!("Attendez la fin du travail en cours (ou Échap pour l'interrompre)."));
             return;
         }
-        if self.moteur.is_none() && self.sante.is_some() {
+        if self.moteur.is_none() && self.sante.is_some() && !depuis_externe {
             self.info(t!("Le moteur en service n'a pas été lancé par Atelier (il vient de Strata) : fermez la fenêtre de Strata, puis refaites /modele."));
             return;
         }
         let mut cfg = self.cfg.clone();
         cfg.changer_modele(chemin.clone());
         self.cfg = cfg.clone();
+        *self.adresse.lock().unwrap() = cfg.base_url.clone();
         let _ = self.tx_cmd.send(Cmd::Modele(Box::new(cfg)));
         crate::config::retenir_modele(&chemin);
+        if depuis_externe {
+            crate::config::retenir_moteur_externe(None);
+        }
         self.sante = None;
         match self.moteur.take() {
             Some(mut m) => {
@@ -1177,6 +1198,76 @@ impl App {
                 }
             }
         }
+    }
+
+    /// « /externe » : sans rien, cherche les modèles de LM Studio et d'Ollama (s'ils sont ouverts) et les montre ;
+    /// avec un numéro ou un nom, passe à ce modèle. Le moteur de Strata lancé par Atelier est arrêté pour libérer la
+    /// carte graphique ; la conversation continue telle quelle.
+    pub fn choisir_externe(&mut self, choix: &str) {
+        let choix = choix.trim().to_lowercase();
+        if choix.is_empty() || self.externes.is_empty() {
+            self.externes = crate::config::chercher_moteurs_externes();
+        }
+        if self.externes.is_empty() {
+            self.info(t!("Ni LM Studio ni Ollama ne répondent. Ouvrez l'un des deux et chargez un modèle (dans LM Studio : onglet « Developer », puis « Start server »), puis recommencez."));
+            return;
+        }
+        if choix.is_empty() {
+            let lignes: Vec<String> = self
+                .externes
+                .iter()
+                .enumerate()
+                .map(|(i, (programme, adresse, modele))| {
+                    let actuel = if self.cfg.externe.is_some() && self.cfg.base_url == *adresse && self.cfg.model == *modele {
+                        t!(" (en service)").to_string()
+                    } else {
+                        String::new()
+                    };
+                    format!("{:>2}. {} · {programme}{actuel}", i + 1, crate::config::nom_court(modele))
+                })
+                .collect();
+            self.info(t!(
+                "Modèles trouvés dans LM Studio et Ollama. Tapez /externe suivi du numéro ; la conversation continue avec le nouveau modèle :\n{liste}",
+                liste = lignes.join("\n")
+            ));
+            return;
+        }
+        let trouve = choix
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| self.externes.get(i).cloned())
+            .or_else(|| self.externes.iter().find(|(_, _, m)| m.to_lowercase() == choix).cloned())
+            .or_else(|| self.externes.iter().find(|(_, _, m)| m.to_lowercase().contains(&choix)).cloned());
+        let Some((programme, adresse, modele)) = trouve else {
+            self.info(t!("Modèle introuvable : « {choix} ». Tapez /externe pour la liste.", choix = choix));
+            return;
+        };
+        if self.occupe {
+            self.info(t!("Attendez la fin du travail en cours (ou Échap pour l'interrompre)."));
+            return;
+        }
+        // le moteur de Strata lancé ici rend la carte graphique (deux modèles à la fois ne tiendraient pas)
+        if let Some(mut m) = self.moteur.take() {
+            std::thread::spawn(move || m.arreter());
+        }
+        let mut cfg = self.cfg.clone();
+        cfg.passer_au_moteur_externe(&programme, &adresse, &modele);
+        self.cfg = cfg.clone();
+        *self.adresse.lock().unwrap() = adresse.clone();
+        let _ = self.tx_cmd.send(Cmd::Modele(Box::new(cfg)));
+        crate::config::retenir_moteur_externe(Some((&programme, &adresse, &modele)));
+        self.sante = None;
+        self.etat_moteur = EtatMoteur::Rien;
+        let mut texte = t!(
+            "Atelier utilise maintenant {modele} dans {programme}. La conversation continue telle quelle. Pour revenir à Strata, choisissez un de ses modèles dans /modele.",
+            modele = crate::config::nom_court(&modele),
+            programme = programme
+        );
+        if programme == "Ollama" {
+            texte.push_str(&t!("\nDans Ollama, réglez la longueur du contexte à 32k au moins (dans ses réglages) : sinon il oublie le début de la conversation."));
+        }
+        self.info(texte);
     }
 
     fn basculer_reflexion(&mut self) {
