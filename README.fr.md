@@ -180,6 +180,12 @@ un modèle Qwen4. Elle n'a pas été essayée avec d'autres moteurs. Les signale
   (`atelier --no-engine --base-url http://127.0.0.1:8181`) ; le serveur doit répondre à `/health` et à
   `/v1/chat/completions`. Si un programme de la liste `busy_processes` est ouvert (un jeu, par exemple), le moteur
   n'est pas lancé. Ce que le moteur écrit pendant son démarrage est gardé dans `%USERPROFILE%\.atelier\moteur.log`.
+- Strata installé par « Strata Terminal » marche tel quel : Atelier prend son `python\python.exe`, et le dossier
+  `current` qui suit ses mises à jour. Le serveur qu'Atelier lance lui-même n'écoute que sur cet ordinateur
+  (`--host 127.0.0.1`).
+- Clé d'accès : si le serveur de Strata en demande une (il répond 401), Atelier l'envoie en `Authorization: Bearer`.
+  Il la prend, dans l'ordre, dans le réglage `api_key` d'Atelier, la variable `STRATA_API_KEY`, puis `api_key` (ou la
+  première de `api_keys`) du réglage de Strata. `"api_key": "none"` dans les réglages d'Atelier veut dire : pas de clé.
 - Points d'étape : après 12 étapes avec des outils dans une même demande, l'assistant s'arrête, dit ce qui est fait
   et ce qui reste, et demande s'il continue : un long travail peut ainsi être orienté. `"checkin_rounds": N` dans
   `settings.json` change ce nombre (0 : jamais). Vous pouvez aussi écrire pendant qu'il travaille : votre message est

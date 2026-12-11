@@ -79,6 +79,13 @@ pub struct Config {
     pub cwd: PathBuf,
     pub extra_dirs: Vec<PathBuf>,
     pub strata_config: PathBuf,
+    /// La clé d'accès au serveur donnée dans les réglages d'Atelier (« api_key »), s'il y en a une.
+    pub api_key: Option<String>,
+    /// La clé lue dans le réglage de Strata (« api_key », la première s'il y en a plusieurs).
+    pub cle_strata: Option<String>,
+    /// La première des clés à limites du réglage de Strata (« api_keys ») : avec elles, Strata refuse de
+    /// démarrer sans clé, Atelier doit donc en passer une.
+    pub cle_limitee: Option<String>,
     /// Lancer le moteur à l'ouverture s'il ne tourne pas, et l'arrêter à la fermeture.
     pub moteur_auto: bool,
     /// La commande qui lance le moteur (programme puis arguments) et son dossier.
@@ -207,6 +214,25 @@ pub fn normaliser_effort(texte: &str) -> Option<String> {
     Some(r.to_string())
 }
 
+/// La première clé d'une liste « k1,k2 » ; aucune pour un texte vide ou « none » (le choix de servir sans clé).
+fn premiere_cle(texte: &str) -> Option<String> {
+    let k = texte.split(',').next().unwrap_or("").trim();
+    (!k.is_empty() && !k.eq_ignore_ascii_case("none")).then(|| k.to_string())
+}
+
+/// Où lancer le serveur de Strata d'après le `cwd` de son réglage : (dossier, programme hôte, serve\server.py).
+/// Le programme est `.venv\Scripts\strata-host.exe` (Strata avec son .venv) ou `python\python.exe` (installeur
+/// « Strata Terminal »). Avec Strata Terminal, le réglage nomme un dossier de version (…\terminal\0.1.78) qui
+/// disparaît à la mise à jour suivante : son voisin « current » (une jonction vers la version installée) passe d'abord.
+pub fn dossier_du_moteur(cwd: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let courant = cwd.parent().map(|p| p.join("current")).filter(|c| c.as_path() != cwd);
+    courant.into_iter().chain(std::iter::once(cwd.to_path_buf())).find_map(|d| {
+        let serveur = d.join("serve").join("server.py");
+        let hote = [d.join(".venv").join("Scripts").join("strata-host.exe"), d.join("python").join("python.exe")].into_iter().find(|p| p.is_file())?;
+        serveur.is_file().then_some((d, hote, serveur))
+    })
+}
+
 fn lire_json(chemin: &Path) -> Option<Value> {
     let texte = std::fs::read_to_string(chemin).ok()?;
     let texte = texte.trim_start_matches('\u{feff}');
@@ -228,6 +254,9 @@ impl Config {
             cwd,
             extra_dirs: Vec::new(),
             strata_config: strata_config_defaut(),
+            api_key: None,
+            cle_strata: None,
+            cle_limitee: None,
             moteur_auto: true,
             moteur_cmd: None,
             moteur_cwd: None,
@@ -264,6 +293,13 @@ impl Config {
         } else if !self.model.is_empty() {
             self.nom_affiche = self.model.clone();
         }
+        // la clé d'accès éventuelle du serveur : « api_key » (une chaîne « k1,k2 » ou une liste), ou « api_keys »
+        self.cle_strata = match v.get("api_key") {
+            Some(Value::String(s)) => premiere_cle(s),
+            Some(Value::Array(l)) => l.iter().filter_map(Value::as_str).find_map(premiere_cle),
+            _ => None,
+        };
+        self.cle_limitee = v.get("api_keys").and_then(Value::as_object).and_then(|o| o.keys().find_map(|k| premiere_cle(k)));
         let pense = v.get("thinking").and_then(Value::as_str).unwrap_or("on");
         if pense.eq_ignore_ascii_case("off") {
             self.effort = "off".to_string();
@@ -271,14 +307,8 @@ impl Config {
             self.effort = e;
         }
         // Le moteur se lance comme le fait Strata : son programme hôte, son serveur, ce réglage et ce port.
-        if let Some(dossier) = v.get("cwd").and_then(Value::as_str).map(PathBuf::from) {
-            // Strata installé avec son .venv (strata-host.exe), ou par l'installeur « Strata Terminal » (python\python.exe)
-            let hote = [dossier.join(".venv").join("Scripts").join("strata-host.exe"), dossier.join("python").join("python.exe")]
-                .into_iter()
-                .find(|p| p.is_file())
-                .unwrap_or_default();
-            let serveur = dossier.join("serve").join("server.py");
-            if hote.is_file() && serveur.is_file() {
+        if let Some((dossier, hote, serveur)) = v.get("cwd").and_then(Value::as_str).map(PathBuf::from).and_then(|d| dossier_du_moteur(&d)) {
+            {
                 let port = v.get("port").and_then(Value::as_u64).unwrap_or(PORT_DEFAUT);
                 self.moteur_cmd = Some(vec![
                     hote.to_string_lossy().to_string(),
@@ -315,6 +345,17 @@ impl Config {
         self.moteur_cmd = None;
         self.moteur_cwd = None;
         self.appliquer_strata();
+        crate::api::regler_cle(self.cle_api());
+    }
+
+    /// La clé à envoyer au serveur, dans l'ordre : réglage d'Atelier « api_key », variable STRATA_API_KEY, réglage
+    /// de Strata (« api_key », sinon la première de « api_keys »). Aucune si rien n'est donné (ou « none »).
+    pub fn cle_api(&self) -> Option<String> {
+        if let Some(k) = &self.api_key {
+            // « none » dans les réglages d'Atelier : pas de clé, même si Strata en nomme une
+            return premiere_cle(k);
+        }
+        std::env::var("STRATA_API_KEY").ok().and_then(|k| premiere_cle(&k)).or_else(|| self.cle_strata.clone()).or_else(|| self.cle_limitee.clone())
     }
 
     /// Applique un fichier de réglages de l'appli (global, puis celui du projet).
@@ -326,6 +367,9 @@ impl Config {
         }
         if let Some(s) = v.get("base_url").and_then(Value::as_str) {
             self.base_url = s.trim_end_matches('/').to_string();
+        }
+        if let Some(s) = v.get("api_key").and_then(Value::as_str) {
+            self.api_key = Some(s.trim().to_string());
         }
         if let Some(s) = v.get("model").and_then(Value::as_str) {
             self.model = s.to_string();
@@ -409,6 +453,7 @@ impl Config {
                 c.base_url = u.trim().trim_end_matches('/').to_string();
             }
         }
+        crate::api::regler_cle(c.cle_api());
         c
     }
 }
@@ -442,6 +487,51 @@ mod essais_changement_de_modele {
             assert!(cmd[1].ends_with("server.py") && cmd.contains(&"--config".to_string()), "{nom} : {cmd:?}");
             let _ = std::fs::remove_dir_all(&d);
         }
+    }
+
+    #[test]
+    fn strata_terminal_prend_le_dossier_current_qui_suit_les_mises_a_jour() {
+        let d = std::env::temp_dir().join(format!("atelier-essai-current-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for version in ["0.1.78", "current"] {
+            let v = d.join(version);
+            std::fs::create_dir_all(v.join("python")).unwrap();
+            std::fs::create_dir_all(v.join("serve")).unwrap();
+            std::fs::write(v.join("python").join("python.exe"), "").unwrap();
+            std::fs::write(v.join("serve").join("server.py"), "").unwrap();
+        }
+        // le réglage nomme la version précise : c'est « current » qui est pris
+        let (dossier, hote, _) = dossier_du_moteur(&d.join("0.1.78")).unwrap();
+        assert_eq!(dossier, d.join("current"));
+        assert_eq!(hote, d.join("current").join("python").join("python.exe"));
+        // sans « current » complet, la version nommée sert
+        std::fs::remove_file(d.join("current").join("serve").join("server.py")).unwrap();
+        assert_eq!(dossier_du_moteur(&d.join("0.1.78")).unwrap().0, d.join("0.1.78"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn la_cle_d_acces_vient_des_reglages_ou_du_reglage_de_strata() {
+        assert_eq!(premiere_cle("sk-strata-a, sk-b"), Some("sk-strata-a".to_string()));
+        assert_eq!(premiere_cle("none"), None);
+        assert_eq!(premiere_cle("  "), None);
+        let d = std::env::temp_dir().join(format!("atelier-essai-cle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let liste = reglage(&d, "strata-a.json", serde_json::json!({"model_name": "a", "api_key": ["k1", "k2"]}));
+        let limites = reglage(&d, "strata-b.json", serde_json::json!({"model_name": "b", "api_keys": {"cle-equipe": {"max_concurrent": 2}}}));
+        let mut cfg = Config::defaut(d.clone());
+        cfg.strata_config = liste;
+        cfg.appliquer_strata();
+        assert_eq!(cfg.cle_strata.as_deref(), Some("k1"));
+        cfg.changer_modele(limites);
+        assert_eq!((cfg.cle_strata.as_deref(), cfg.cle_limitee.as_deref()), (None, Some("cle-equipe")));
+        // le réglage d'Atelier passe avant tout, et « none » y veut dire : pas de clé
+        cfg.api_key = Some("ma-cle".to_string());
+        assert_eq!(cfg.cle_api().as_deref(), Some("ma-cle"));
+        cfg.api_key = Some("none".to_string());
+        assert_eq!(cfg.cle_api(), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

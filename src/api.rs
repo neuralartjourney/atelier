@@ -7,6 +7,20 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// La clé d'accès envoyée au serveur (« Authorization: Bearer ») sur chaque demande /v1, s'il en faut une.
+static CLE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Retient la clé à envoyer (appelé quand les réglages sont lus ou que le modèle change).
+pub fn regler_cle(cle: Option<String>) {
+    if let Ok(mut c) = CLE.write() {
+        *c = cle;
+    }
+}
+
+pub fn cle() -> Option<String> {
+    CLE.read().ok().and_then(|c| c.clone())
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct AppelOutil {
     pub id: String,
@@ -134,8 +148,19 @@ pub fn discuter(
 ) -> Result<Reponse, ErreurApi> {
     let url = format!("{base_url}/v1/chat/completions");
     let texte = corps.to_string();
-    let rep = match agent.post(&url).set("Content-Type", "application/json").send_string(&texte) {
+    let mut demande = agent.post(&url).set("Content-Type", "application/json");
+    if let Some(cle) = cle() {
+        demande = demande.set("Authorization", &format!("Bearer {cle}"));
+    }
+    let rep = match demande.send_string(&texte) {
         Ok(r) => r,
+        Err(ureq::Error::Status(401, _)) => {
+            // /health répond sans clé : le serveur semble prêt, mais il en demande une pour travailler
+            return Err(ErreurApi::Serveur(
+                401,
+                t!("Le serveur de Strata demande une clé d'accès. Indiquez-la dans les réglages d'Atelier (« api_key »), ou arrêtez le Strata lancé à part (strata launch --stop) pour qu'Atelier lance le sien.").to_string(),
+            ));
+        }
         Err(ureq::Error::Status(code, r)) => {
             let corps = r.into_string().unwrap_or_default();
             let m = message_erreur(&corps);

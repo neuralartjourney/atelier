@@ -116,8 +116,8 @@ fn serveur_en_demarrage(port: &str) -> bool {
         return false;
     }
     let mut c = Command::new("powershell");
-    // strata-host.exe (Strata avec .venv) ou python.exe (Strata Terminal) : c'est « serve\server.py » qui compte
-    c.args(["-NoProfile", "-Command", "(Get-CimInstance Win32_Process -Filter \"Name='strata-host.exe' OR Name='python.exe' OR Name='pythonw.exe'\").CommandLine"])
+    // quel que soit le nom du programme (strata-host.exe, python.exe de Strata Terminal...) : c'est « server.py » qui compte
+    c.args(["-NoProfile", "-Command", "(Get-CimInstance Win32_Process -Filter \"CommandLine like '%server.py%'\").CommandLine"])
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     sans_fenetre(&mut c);
@@ -228,6 +228,26 @@ fn lancer(cfg: &Config, cmd: &[String], avec_garde: bool, sur: &SurLigne) -> std
     Ok(Moteur { enfant, tube, job, debut: Instant::now(), dernieres })
 }
 
+/// Le serveur de Strata qu'Atelier lance lui-même n'écoute que sur cet ordinateur (« --host 127.0.0.1 », même si le
+/// réglage de Strata dit 0.0.0.0) et reçoit la clé qu'Atelier enverra. Sans clé connue : « --api-key none », qui
+/// coupe aussi celle du réglage et de STRATA_API_KEY (sans risque, le serveur n'étant joignable que d'ici). Ce que la
+/// commande donne déjà (réglage « engine_command ») est laissé tel quel.
+pub fn arguments_du_serveur(cfg: &Config, cmd: &[String]) -> Vec<String> {
+    let mut c = cmd.to_vec();
+    let a = |nom: &str| cmd.iter().any(|x| x == nom || x.starts_with(&format!("{nom}=")));
+    if !a("--host") {
+        c.extend(["--host".to_string(), "127.0.0.1".to_string()]);
+    }
+    if !a("--api-key") && !a("--no-api-key") {
+        match cfg.cle_api() {
+            Some(cle) => c.extend(["--api-key".to_string(), cle]),
+            // avec des clés à limites (« api_keys »), Strata refuse « none » : cle_api() en a alors pris une
+            None => c.extend(["--api-key".to_string(), "none".to_string()]),
+        }
+    }
+    c
+}
+
 /// Regarde si un moteur tourne ; sinon le lance. Ne bloque que quelques secondes : le chargement du modèle se suit ensuite.
 pub fn preparer(cfg: &Config, sur: SurLigne) -> Depart {
     if let Some(s) = api::sante(&cfg.base_url, Duration::from_millis(1500)) {
@@ -255,6 +275,8 @@ pub fn preparer(cfg: &Config, sur: SurLigne) -> Depart {
         return Depart::DejaEnCours;
     }
     let de_strata = cmd.iter().any(|a| a.ends_with("server.py"));
+    let complete = if de_strata { arguments_du_serveur(cfg, cmd) } else { cmd.clone() };
+    let cmd = &complete;
     let mut moteur = match lancer(cfg, cmd, de_strata, &sur) {
         Ok(m) => m,
         Err(e) => return Depart::Impossible(t!("Le moteur n'a pas pu être lancé ({commande}) : {e}", e = e, commande = cmd[0])),
@@ -356,5 +378,21 @@ mod essais {
         assert_eq!(cle.len(), 64);
         assert!(cle.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)), "clé : {cle}");
         assert_ne!(cle, cle_de_lancement().unwrap(), "chaque lancement doit avoir sa propre clé");
+    }
+
+    #[test]
+    fn le_serveur_lance_par_atelier_reste_local_et_recoit_sa_cle() {
+        use super::arguments_du_serveur;
+        use crate::config::Config;
+        let base: Vec<String> = ["python.exe", "serve\\server.py", "--port", "8181"].iter().map(|s| s.to_string()).collect();
+        let mut cfg = Config::defaut(std::path::PathBuf::from("."));
+        cfg.api_key = Some("none".to_string());
+        let sans = arguments_du_serveur(&cfg, &base);
+        assert_eq!(&sans[4..], ["--host", "127.0.0.1", "--api-key", "none"]);
+        cfg.api_key = Some("ma-cle".to_string());
+        assert_eq!(&arguments_du_serveur(&cfg, &base)[6..], ["--api-key", "ma-cle"]);
+        // ce que la commande donne déjà (réglage « engine_command ») n'est pas doublé
+        let deja: Vec<String> = base.iter().cloned().chain(["--host", "0.0.0.0", "--api-key", "x"].iter().map(|s| s.to_string())).collect();
+        assert_eq!(arguments_du_serveur(&cfg, &deja), deja);
     }
 }

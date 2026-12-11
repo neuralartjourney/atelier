@@ -505,5 +505,6 @@
  "⚡ Maintenant": "⚡ Now",
  "Envoyer maintenant (Ctrl+Entrée) : le modèle s'arrête dans sa réflexion, lit votre message et reprend aussitôt, sans perdre le travail fait": "Send now (Ctrl+Enter): the model stops its thinking, reads your message and resumes at once, without losing the work done",
  "Envoyé maintenant : le modèle s'arrête et lit votre message": "Sent now: the model stops and reads your message",
- "Une action est en cours : votre message sera lu dès qu'elle finit": "An action is running: your message will be read as soon as it finishes"
+ "Une action est en cours : votre message sera lu dès qu'elle finit": "An action is running: your message will be read as soon as it finishes",
+ "Le serveur de Strata demande une clé d'accès. Indiquez-la dans les réglages d'Atelier (« api_key »), ou arrêtez le Strata lancé à part (strata launch --stop) pour qu'Atelier lance le sien.": "The Strata server asks for an access key. Put it in Atelier's settings (\"api_key\"), or stop the Strata started separately (strata launch --stop) so that Atelier starts its own."
 }

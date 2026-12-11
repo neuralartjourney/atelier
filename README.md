@@ -173,6 +173,11 @@ It has not been tried with other engines. Bug reports are welcome.
   (`atelier --no-engine --base-url http://127.0.0.1:8181`); the server must answer `/health` and
   `/v1/chat/completions`. If a program listed in `busy_processes` is open (a game, for instance), the engine is not
   started. What the engine writes while starting is kept in `%USERPROFILE%\.atelier\moteur.log`.
+- Strata installed by "Strata Terminal" works as is: Atelier uses its `python\python.exe`, and the `current` folder
+  that follows its updates. The server Atelier starts itself listens only on this computer (`--host 127.0.0.1`).
+- Access key: if the Strata server asks for one (it answers 401), Atelier sends it as `Authorization: Bearer`. It
+  takes, in this order, the `api_key` setting of Atelier, the `STRATA_API_KEY` variable, then `api_key` (or the
+  first of `api_keys`) in the Strata settings file. `"api_key": "none"` in Atelier's settings means no key.
 - Checkpoints: after 12 steps with tools in one request, the assistant stops, says what is done and what remains,
   and asks whether to continue, so a long task can be steered. `"checkin_rounds": N` in `settings.json` changes the
   number (0: never). You can also type while it works: your message is read between two steps, or at once with
