@@ -170,7 +170,12 @@ pub fn dossier_modeles() -> PathBuf {
 /// et les fichiers du dossier `modeles` d'Atelier ; tous sur le même port (le guetteur du serveur écoute ce port).
 /// Liste de (réglage, nom affiché), triée par nom.
 pub fn modeles_disponibles(cfg: &Config) -> Vec<(PathBuf, String)> {
-    let port = cfg.base_url.rsplit(':').next().and_then(|p| p.trim_end_matches('/').parse::<u64>().ok()).unwrap_or(PORT_DEFAUT);
+    // branché sur LM Studio ou Ollama : l'adresse en service est la leur ; on garde le port du réglage de Strata
+    let port = if cfg.externe.is_some() {
+        lire_json(&cfg.strata_config).and_then(|v| v.get("port").and_then(Value::as_u64)).unwrap_or(PORT_DEFAUT)
+    } else {
+        cfg.base_url.rsplit(':').next().and_then(|p| p.trim_end_matches('/').parse::<u64>().ok()).unwrap_or(PORT_DEFAUT)
+    };
     let mut fichiers: Vec<PathBuf> = Vec::new();
     if let Some(dossier) = cfg.strata_config.parent().filter(|d| !d.as_os_str().is_empty()) {
         if let Ok(lecture) = std::fs::read_dir(dossier) {
@@ -665,7 +670,7 @@ mod essais_changement_de_modele {
             "engine_command": ["F:\\Outils\\llama-server-vulkan\\llama-server.exe", "-m", "modele.gguf", "--port", "8181"]
         }));
         let mut c = Config::defaut(dossier.clone());
-        c.changer_modele(fichier);
+        c.changer_modele(fichier.clone());
         assert_eq!(c.nom_affiche, "Qwen3.8 27B");
         assert_eq!(c.model, "qwen38-27b");
         assert_eq!(c.max_context, 65536);
@@ -673,6 +678,12 @@ mod essais_changement_de_modele {
         let cmd = c.moteur_cmd.clone().unwrap();
         assert!(cmd[0].ends_with("llama-server.exe") && cmd.contains(&"modele.gguf".to_string()));
         assert_eq!(c.moteur_cwd.as_deref(), Some(Path::new("F:\\Outils\\llama-server-vulkan")));
+        // branché ensuite sur LM Studio (autre port) : le modèle reste dans la liste
+        let _ = fichier;
+        let strata = reglage(&dossier, "strata-essai.json", serde_json::json!({"model_name": "essai", "display_name": "Essai", "port": 8181}));
+        c.strata_config = strata;
+        c.passer_au_moteur_externe("LM Studio", "http://127.0.0.1:1234", "autre");
+        assert!(modeles_disponibles(&c).iter().any(|(_, n)| n == "Essai"));
         let _ = std::fs::remove_dir_all(&dossier);
     }
 
