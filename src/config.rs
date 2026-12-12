@@ -158,6 +158,28 @@ pub fn retenir_langue(code: &str) {
 /// Retient le modèle choisi (« strata_config ») pour les prochaines ouvertures, sans toucher aux autres réglages.
 pub fn retenir_modele(strata_config: &Path) {
     retenir_reglage("strata_config", &strata_config.to_string_lossy());
+    // le dossier des réglages de Strata est retenu à part : choisir un modèle d'Atelier ne le fait pas oublier
+    if est_reglage_strata(strata_config) {
+        if let Some(d) = strata_config.parent().filter(|d| !d.as_os_str().is_empty()) {
+            retenir_reglage("strata_dir", &d.to_string_lossy());
+        }
+    }
+}
+
+fn est_reglage_strata(p: &Path) -> bool {
+    let nom = p.file_name().map(|f| f.to_string_lossy().to_lowercase()).unwrap_or_default();
+    nom.starts_with("strata-") && nom.ends_with(".json")
+}
+
+/// Le dossier des réglages de Strata : celui du modèle en service s'il vient de Strata, sinon celui retenu
+/// (« strata_dir »).
+fn dossier_strata(cfg: &Config) -> Option<PathBuf> {
+    if est_reglage_strata(&cfg.strata_config) {
+        return cfg.strata_config.parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf);
+    }
+    lire_json(&dossier_appli().join("settings.json"))
+        .and_then(|v| v.get("strata_dir").and_then(Value::as_str).map(PathBuf::from))
+        .filter(|d| d.is_dir())
 }
 
 /// Le dossier des modèles propres à Atelier : un fichier .json par modèle, avec la commande qui lance son moteur
@@ -177,12 +199,9 @@ pub fn modeles_disponibles(cfg: &Config) -> Vec<(PathBuf, String)> {
         cfg.base_url.rsplit(':').next().and_then(|p| p.trim_end_matches('/').parse::<u64>().ok()).unwrap_or(PORT_DEFAUT)
     };
     let mut fichiers: Vec<PathBuf> = Vec::new();
-    if let Some(dossier) = cfg.strata_config.parent().filter(|d| !d.as_os_str().is_empty()) {
+    if let Some(dossier) = dossier_strata(cfg) {
         if let Ok(lecture) = std::fs::read_dir(dossier) {
-            fichiers.extend(lecture.filter_map(Result::ok).map(|e| e.path()).filter(|p| {
-                let nom = p.file_name().map(|f| f.to_string_lossy().to_lowercase()).unwrap_or_default();
-                nom.starts_with("strata-") && nom.ends_with(".json")
-            }));
+            fichiers.extend(lecture.filter_map(Result::ok).map(|e| e.path()).filter(|p| est_reglage_strata(p)));
         }
     }
     if let Ok(lecture) = std::fs::read_dir(dossier_modeles()) {
