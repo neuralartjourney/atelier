@@ -74,11 +74,12 @@ Explain what you do in simple words, in my language.
 - **Windows 10 or 11.**
 - **A graphics card that Strata supports** (recent NVIDIA or AMD cards; see Strata's guide for the list and the
   memory each model needs).
-- **A model.** Any model Strata can serve will do. The one used while Atelier was being built is a variant of
-  Qwen4-35B-A3B published by its author on Hugging Face:
-  [SC117/Qwen4-35B-A3B-abliterated-UD-GGUF](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF)
-  (about 20 GB; it needs a 24 GB card at that size). Models are not part of this repository: they belong to their
-  authors and are downloaded from them, under their own licenses.
+- **A model.** Any model Strata can serve will do. The suggested one is **Swift Qwen4**, a variant of Qwen4-35B-A3B:
+  [ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF).
+  It needs **Strata 0.2.31 or later**. There is also an uncensored version,
+  [SC117/Swift-Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF](https://huggingface.co/SC117/Swift-Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF),
+  tried here in size IQ3_S on a 24 GB card (about 39 GB to download, companion files included). Models are not part of this
+  repository: they belong to their authors and are downloaded from them, under their own licenses.
 
 ### By hand
 
@@ -198,8 +199,8 @@ in French or in English. Right-to-left scripts (Arabic, Hebrew) are not supporte
 
 ## State of the project
 
-This is a first version, tried on one computer: Windows 11, an AMD graphics card, Strata 0.2.28 and a Qwen4 model.
-It has not been tried with other engines. Bug reports are welcome.
+This is a young project, tried on one computer: Windows 11, an AMD graphics card, Strata 0.2.28 with a Qwen4 model,
+and more briefly Strata 0.2.32 with Swift Qwen4, LM Studio and `llama-server`. Bug reports are welcome.
 
 ## Details
 

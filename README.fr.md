@@ -79,11 +79,14 @@ change quelque chose avant de réessayer. Explique ce que tu fais avec des mots 
 - **Windows 10 ou 11.**
 - **Une carte graphique que Strata sait utiliser** (cartes NVIDIA ou AMD récentes ; le mode d'emploi de Strata en
   donne la liste et la mémoire qu'il faut pour chaque modèle).
-- **Un modèle.** Tout modèle que Strata sait servir convient. Celui utilisé pendant la mise au point d'Atelier est
-  une variante de Qwen4-35B-A3B publiée par son auteur sur Hugging Face :
-  [SC117/Qwen4-35B-A3B-abliterated-UD-GGUF](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF)
-  (environ 20 Go ; il faut une carte de 24 Go pour cette taille). Les modèles ne sont pas dans ce dépôt : ils
-  appartiennent à leurs auteurs et se téléchargent chez eux, sous leur propre licence.
+- **Un modèle.** Tout modèle que Strata sait servir convient. Celui conseillé est **Swift Qwen4**, une variante de
+  Qwen4-35B-A3B :
+  [ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF).
+  Il demande **Strata 0.2.31 ou plus récent**. Il en existe aussi une version non censurée,
+  [SC117/Swift-Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF](https://huggingface.co/SC117/Swift-Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF),
+  essayée ici en taille IQ3_S sur une carte de 24 Go (environ 39 Go à télécharger, fichiers d'accompagnement compris). Les
+  modèles ne sont pas dans ce dépôt : ils appartiennent à leurs auteurs et se téléchargent chez eux, sous leur
+  propre licence.
 
 ### À la main
 
@@ -207,8 +210,9 @@ pas encore gérées par la fenêtre.
 
 ## État du projet
 
-C'est une première version, essayée sur un seul ordinateur : Windows 11, une carte graphique AMD, Strata 0.2.28 et
-un modèle Qwen4. Elle n'a pas été essayée avec d'autres moteurs. Les signalements de défauts sont les bienvenus.
+C'est un projet jeune, essayé sur un seul ordinateur : Windows 11, une carte graphique AMD, Strata 0.2.28 avec un
+modèle Qwen4, et plus brièvement Strata 0.2.32 avec Swift Qwen4, LM Studio et `llama-server`. Les signalements de
+défauts sont les bienvenus.
 
 ## Détails
 
