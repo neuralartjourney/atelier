@@ -106,6 +106,8 @@ pub struct Config {
     pub outils_interdits: Vec<String>,
     /// Le modèle peut voir et piloter l'écran (réglage « screen_control » ; dans la fenêtre seulement).
     pub ecran: bool,
+    /// Le modèle en service sait lire les images (dit par le serveur).
+    pub images: bool,
     /// Langue de l'interface demandée dans les réglages (« language »), s'il y en a une.
     pub langue: Option<String>,
     /// La dictée : le programme whisper.cpp (« voice_exe », whisper-cli.exe), son modèle (« voice_model », un .bin)
@@ -375,6 +377,7 @@ impl Config {
             outils_interdits: Vec::new(),
             langue: None,
             ecran: false,
+            images: false,
             voix_exe: None,
             voix_modele: None,
             voix_langue: None,

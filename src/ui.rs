@@ -195,6 +195,7 @@ fn executer_ordre(agent: &mut Agent, cmd: Cmd, f: &mut FacadeCanal) -> bool {
                 if s.max_context > 0 {
                     agent.cfg.max_context = s.max_context;
                 }
+                agent.cfg.images = s.images;
             }
             Cmd::Dossier(d) => {
                 agent.cfg.cwd = d;

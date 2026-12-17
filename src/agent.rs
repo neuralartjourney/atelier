@@ -249,7 +249,7 @@ pub fn contenu_utilisateur(cfg: &Config, texte: &str) -> Value {
 
 /// Comme `contenu_utilisateur`, avec la liste des images laissées de côté (trop lourdes ou trop nombreuses).
 fn joindre_images(cfg: &Config, texte: &str) -> (Value, Vec<String>) {
-    let re = regex::Regex::new(r#"(?i)"([^"\r\n]+\.(?:png|jpe?g|gif|bmp|webp))"|(\S+\.(?:png|jpe?g|gif|bmp|webp))"#).unwrap();
+    let re = regex::Regex::new(r#"(?i)"([^"\r\n]+\.(?:png|jpe?g|gif|bmp|webp))"|([^\s"]+\.(?:png|jpe?g|gif|bmp|webp))"#).unwrap();
     let mut images = Vec::new();
     let mut ecartees = Vec::new();
     for c in re.captures_iter(texte) {
@@ -280,6 +280,36 @@ fn joindre_images(cfg: &Config, texte: &str) -> (Value, Vec<String>) {
     let mut parties = vec![json!({"type": "text", "text": texte})];
     parties.extend(images);
     (Value::Array(parties), ecartees)
+}
+
+/// Le message tel qu'il part au modèle : chaque image y est annoncée par une ligne de texte. Sans elle, un modèle qui ne
+/// voit que les chemins écrits par la personne croit parfois n'avoir rien reçu. La conversation gardée n'est pas changée.
+fn etiqueter_images(m: &Value) -> Value {
+    let est_image = |p: &Value| p.get("image_url").is_some();
+    let Some(parties) = m.get("content").and_then(Value::as_array).filter(|p| p.iter().any(est_image)) else { return m.clone() };
+    let total = parties.iter().filter(|p| est_image(p)).count();
+    let (mut neuves, mut n) = (Vec::new(), 0);
+    for p in parties {
+        if est_image(p) {
+            n += 1;
+            neuves.push(json!({"type": "text", "text": tm!("[Image {n} sur {total}, jointe à ce message : vous la voyez directement, sans outil.]", n = n, total = total)}));
+        }
+        neuves.push(p.clone());
+    }
+    let mut m = m.clone();
+    m["content"] = Value::Array(neuves);
+    m
+}
+
+/// Le genre d'une image d'après ses premiers octets (une photo peut porter un mauvais nom).
+fn genre_image(octets: &[u8]) -> &'static str {
+    match octets {
+        [0xFF, 0xD8, ..] => "jpeg",
+        [b'G', b'I', b'F', ..] => "gif",
+        [b'B', b'M', ..] => "bmp",
+        [b'R', b'I', b'F', b'F', ..] => "webp",
+        _ => "png",
+    }
 }
 
 /// La taille d'un message pour le modèle, en caractères (une image compte pour un forfait, pas pour son codage).
@@ -472,7 +502,7 @@ impl Agent {
     fn corps(&self, messages: &[Value], profondeur: u8) -> Value {
         let systeme = if profondeur == 0 { self.systeme.clone() } else { format!("{}\n\n{}", consigne_assistant(), tm!("Dossier de travail : {dossier}. Les commandes de Shell sont du PowerShell. Répondez en français.", dossier = self.cfg.cwd.display())) };
         let mut tout = vec![json!({"role": "system", "content": systeme})];
-        tout.extend(messages.iter().cloned());
+        tout.extend(messages.iter().map(etiqueter_images));
         let mut corps = json!({
             "messages": tout,
             "stream": true,
@@ -712,10 +742,11 @@ impl Agent {
                 // Une capture d'écran se montre dans un message à part, après les résultats ; les captures plus
                 // anciennes sont retirées, pour ne garder qu'une image en mémoire.
                 retirer_captures(messages);
+                let genre = genre_image(&png);
                 let code = base64::engine::general_purpose::STANDARD.encode(png);
                 messages.push(json!({"role": "user", "content": [
                     {"type": "text", "text": entete_capture()},
-                    {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{code}")}}
+                    {"type": "image_url", "image_url": {"url": format!("data:image/{genre};base64,{code}")}}
                 ]}));
             }
             if principal && !refuse {

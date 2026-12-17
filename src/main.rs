@@ -304,6 +304,7 @@ fn repondre_et_quitter(cfg: Config, o: &Options, mut demande: String) -> i32 {
         if !s.modele.is_empty() && o.modele.is_none() {
             agent.cfg.model = s.modele;
         }
+        agent.cfg.images = s.images;
         if s.max_context > 0 {
             agent.cfg.max_context = s.max_context;
         }

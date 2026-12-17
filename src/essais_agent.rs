@@ -223,6 +223,39 @@ fn une_image_trop_lourde_est_signalee_et_le_texte_rendu_est_propre() {
     assert_eq!(agent.rembobiner(1, "").as_deref(), Some("regarde petite.png et lourde.png"));
 }
 
+#[test]
+fn une_image_collee_contre_un_mot_est_jointe_et_annoncee() {
+    let dossier = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("essais").join("images-collees");
+    std::fs::create_dir_all(&dossier).unwrap();
+    let image = dossier.join("a b.png");
+    std::fs::write(&image, [1u8; 10]).unwrap();
+    let cfg = Config::defaut(dossier);
+    let texte = format!("IL ATTAQUE\"{0}\" \"{0}\"", image.display());
+    let m = json!({"role": "user", "content": joindre_images(&cfg, &texte).0});
+    assert_eq!(m["content"].as_array().unwrap().len(), 3);
+    let envoye = etiqueter_images(&m);
+    let parties = envoye["content"].as_array().unwrap();
+    assert_eq!(parties.len(), 5);
+    assert!(parties[1]["text"].as_str().unwrap().contains('1') && parties[3]["text"].as_str().unwrap().contains('2'));
+    assert!(parties[2].get("image_url").is_some() && parties[4].get("image_url").is_some());
+    let simple = json!({"role": "user", "content": "bonjour"});
+    assert_eq!(etiqueter_images(&simple), simple);
+}
+
+#[test]
+fn read_montre_une_image_si_le_modele_sait_les_lire() {
+    let dossier = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("essais").join("images-lues");
+    std::fs::create_dir_all(&dossier).unwrap();
+    std::fs::write(dossier.join("a.png"), [1u8; 10]).unwrap();
+    let mut agent = Agent::nouveau(Config::defaut(dossier));
+    let lire = |agent: &mut Agent| tools::executer(&agent.cfg, &mut agent.etat, &agent.http, &agent.annule, "Read", &json!({"file_path": "a.png"}));
+    assert!(lire(&mut agent).erreur && agent.etat.image_en_attente.is_none());
+    agent.cfg.images = true;
+    assert!(!lire(&mut agent).erreur && agent.etat.image_en_attente.is_some());
+    // une seule à la fois : la seconde ne remplace pas la première en silence
+    assert!(lire(&mut agent).erreur);
+}
+
 /// Un faux serveur : `reponses[n]` répond à la n-ième demande (la dernière sert ensuite toujours). « PLEIN » répond
 /// que la mémoire du modèle déborde. Renvoie l'adresse et les demandes reçues.
 fn serveur_d_essai(reponses: Vec<Value>) -> (String, Arc<Mutex<Vec<Value>>>) {

@@ -173,7 +173,7 @@ pub fn tronquer_milieu(texte: &str, max: usize) -> String {
 
 pub fn definitions(avec_assistant: bool, ecran: bool) -> Vec<Value> {
     let mut d = vec![
-        outil("Read", tm!("Lit un fichier texte. Renvoie les lignes numérotées. Par défaut les 2000 premières lignes ; pour un grand fichier, utiliser offset et limit. À faire avant toute modification d'un fichier."),
+        outil("Read", tm!("Lit un fichier texte, ou montre une image (png, jpg, gif, bmp, webp). Pour un texte, renvoie les lignes numérotées. Par défaut les 2000 premières lignes ; pour un grand fichier, utiliser offset et limit. À faire avant toute modification d'un fichier."),
             json!({"file_path": {"type": "string", "description": tm!("Chemin du fichier (absolu, ou relatif au dossier de travail).")},
                    "offset": {"type": "integer", "description": tm!("Numéro de la première ligne à lire (à partir de 1).")},
                    "limit": {"type": "integer", "description": tm!("Nombre de lignes à lire.")}}),
@@ -370,6 +370,26 @@ fn date_modif(chemin: &Path) -> Option<SystemTime> {
     std::fs::metadata(chemin).ok().and_then(|m| m.modified().ok())
 }
 
+/// Une image demandée par Read : elle est montrée au modèle après les résultats, comme une capture d'écran.
+fn montrer_image(cfg: &Config, etat: &mut EtatOutils, chemin: &Path) -> Sortie {
+    if !cfg.images {
+        return Sortie::echec(tm!("C'est une image, et le modèle en service ne sait pas lire les images. Dites-le à la personne."));
+    }
+    if etat.image_en_attente.is_some() {
+        return Sortie::echec(tm!("Une seule image à la fois : lisez celle-ci à l'étape suivante."));
+    }
+    if std::fs::metadata(chemin).is_ok_and(|m| m.len() > crate::agent::IMAGE_OCTETS_MAX) {
+        return Sortie::echec(tm!("Image trop lourde : {mo} Mo au plus.", mo = crate::agent::IMAGE_OCTETS_MAX / 1_000_000));
+    }
+    match std::fs::read(chemin) {
+        Ok(octets) => {
+            etat.image_en_attente = Some(octets);
+            Sortie::ok(tm!("L'image est jointe au message suivant : vous la verrez directement.").to_string(), t!("image montrée au modèle"))
+        }
+        Err(e) => Sortie::echec(e.to_string()),
+    }
+}
+
 fn lire(cfg: &Config, etat: &mut EtatOutils, args: &Value) -> Sortie {
     let Some(c) = chaine(args, "file_path") else { return Sortie::echec(tm!("Il manque file_path.")) };
     let chemin = resoudre(cfg, c);
@@ -380,7 +400,7 @@ fn lire(cfg: &Config, etat: &mut EtatOutils, args: &Value) -> Sortie {
         return Sortie::echec(tm!("Fichier introuvable : {chemin}", chemin = chemin.display()));
     }
     if est_image(&chemin) {
-        return Sortie::echec(tm!("C'est une image : cet outil ne lit que du texte. La personne peut la joindre en écrivant son chemin dans son message."));
+        return montrer_image(cfg, etat, &chemin);
     }
     if est_archive(&chemin) {
         return Sortie::echec(tm!(
