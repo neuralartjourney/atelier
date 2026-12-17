@@ -251,6 +251,9 @@ fn style(ctx: &egui::Context) {
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        // la barre de défilement se voit toujours, pas seulement quand la souris passe dessus
+        s.spacing.scroll.dormant_handle_opacity = 0.5;
+        s.spacing.scroll.floating_width = 5.0;
         s.spacing.button_padding = egui::vec2(10.0, 5.0);
         for (genre, taille) in [
             (egui::TextStyle::Body, 14.5),
@@ -515,10 +518,7 @@ impl Fenetre {
         if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(t!("+  Nouvelle conversation"))).clicked() {
             actions.push(Action::Commande("/nouveau".to_string()));
         }
-        let titre_en_cours = self.app.blocs.iter().find_map(|e| match &e.bloc {
-            Bloc::Personne(t) => Some(t.split_whitespace().collect::<Vec<_>>().join(" ")),
-            _ => None,
-        });
+        let ouverte = self.app.ouverte.lock().unwrap().clone();
         let bas = 96.0;
         egui::ScrollArea::vertical().id_salt("conversations").auto_shrink([false, false]).max_height((ui.available_height() - bas).max(80.0)).show(ui, |ui| {
             titre_section(ui, &nom_court(&self.app.cfg.cwd));
@@ -526,7 +526,7 @@ impl Fenetre {
                 ui.label(petit(t!("Aucune conversation enregistrée dans ce dossier."), SOMBRE));
             }
             for r in &self.conversations {
-                let actif = titre_en_cours.as_deref().is_some_and(|t| !r.titre.is_empty() && t.starts_with(r.titre.trim_end()));
+                let actif = r.fichier == ouverte;
                 let titre = if r.titre.is_empty() { t!("(sans titre)") } else { r.titre.as_str() };
                 let rep = rangee(ui, actif, RichText::new(titre).size(13.5)).on_hover_text(t!(
                     "{age} · {n} messages · clic droit pour la supprimer",
@@ -800,12 +800,12 @@ impl Fenetre {
         }
     }
 
-    /// Dessine la conversation ; renvoie sa hauteur totale.
-    fn discussion(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) -> f32 {
+    /// Dessine la conversation ; renvoie sa hauteur totale et l'endroit où l'on en est.
+    fn discussion(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) -> (f32, f32) {
         let dispo = ui.available_width();
         let largeur = dispo.min(LARGEUR_DISCUSSION) - 32.0;
         let marge = ((dispo - largeur) / 2.0).max(8.0);
-        egui::ScrollArea::vertical().id_salt("discussion").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+        let zone = egui::ScrollArea::vertical().id_salt("discussion").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.add_space(marge);
                 ui.vertical(|ui| {
@@ -839,9 +839,8 @@ impl Fenetre {
                     }
                 });
             });
-        })
-        .content_size
-        .y
+        });
+        (zone.content_size.y, zone.state.offset.y)
     }
 
     fn accord(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -973,7 +972,11 @@ impl Fenetre {
                             .desired_width((ui.available_width() - 44.0).max(80.0))
                             .frame(false)
                             .return_key(Some(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter)));
-                        let rep = ui.add(champ);
+                        // un long texte défile dans sa zone : il ne doit jamais recouvrir la conversation ni les boutons
+                        let haut_max = (ui.ctx().screen_rect().height() * 0.35).max(60.0);
+                        let rep = ui
+                            .vertical(|ui| egui::ScrollArea::vertical().id_salt("saisie").max_height(haut_max).min_scrolled_height(haut_max).show(ui, |ui| ui.add(champ)).inner)
+                            .inner;
                         if self.focus_voulu {
                             rep.request_focus();
                             self.focus_voulu = false;
@@ -1353,15 +1356,22 @@ impl eframe::App for Fenetre {
         let centre = egui::Frame::new().fill(FOND);
         egui::TopBottomPanel::bottom("bas").frame(centre).show_separator_line(false).show(ctx, |ui| self.bas(ui, &mut actions));
         egui::TopBottomPanel::top("haut").frame(centre.inner_margin(egui::Margin::symmetric(16, 8))).show(ctx, |ui| {
-            let titre = self.app.blocs.iter().find_map(|e| match &e.bloc {
-                Bloc::Personne(t) => Some(t.split_whitespace().collect::<Vec<_>>().join(" ")),
-                _ => None,
+            // le même nom que dans la liste ; une conversation pas encore enregistrée montre son premier message
+            let ouverte = self.app.ouverte.lock().unwrap().clone();
+            let dans_la_liste = self.conversations.iter().find(|r| r.fichier == ouverte && !r.titre.is_empty()).map(|r| r.titre.clone());
+            let titre = dans_la_liste.or_else(|| {
+                self.app.blocs.iter().find_map(|e| match &e.bloc {
+                    Bloc::Personne(t) => Some(t.split_whitespace().collect::<Vec<_>>().join(" ")),
+                    _ => None,
+                })
             });
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(en_ligne(titre.as_deref().unwrap_or(t!("Nouvelle conversation")), 14.5, TEXTE, true)).truncate());
             });
         });
-        egui::CentralPanel::default().frame(centre).show(ctx, |ui| self.discussion(ui, &mut actions));
+        egui::CentralPanel::default().frame(centre).show(ctx, |ui| {
+            self.discussion(ui, &mut actions);
+        });
 
         for a in actions {
             self.appliquer(ctx, a);
@@ -1416,6 +1426,95 @@ pub fn ouvrir(mut app: App, image: Option<PathBuf>) -> i32 {
 mod essais {
     use super::*;
 
+    fn fenetre_d_essai(app: App) -> Fenetre {
+        Fenetre {
+            app, texte: String::new(), image: None, dessins: 0, image_demandee: false, erreur_image: Default::default(), conversations: Vec::new(),
+            dossiers: Vec::new(), listes_lues: None, choix_menu: 0, focus_voulu: false, dictee: crate::voix::Dictee::nouvelle(),
+            avant_dictee: String::new(), hauteurs: Default::default(),
+        }
+    }
+
+    /// Une image de 1000 sur 800, la souris au milieu de la conversation, avec ou sans un cran de molette.
+    fn image(t: &mut f64, molette: f32) -> egui::RawInput {
+        *t += 1.0 / 60.0;
+        let mut events = vec![egui::Event::PointerMoved(egui::pos2(500.0, 200.0))];
+        if molette != 0.0 {
+            events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, molette), modifiers: Default::default() });
+        }
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0))), time: Some(*t), events, ..Default::default() }
+    }
+
+    #[test]
+    fn la_molette_parcourt_toute_la_conversation() {
+        let long = "Une ligne de texte assez longue pour passer à la suivante. ".repeat(40);
+        let un_bloc = vec![Bloc::Texte(format!("{long}\n\n").repeat(30))];
+        let un_code = vec![Bloc::Texte(format!("```\n{}```", "let x = 1;\n".repeat(400)))];
+        let melange: Vec<Bloc> = (0..60)
+            .flat_map(|i| {
+                [
+                    Bloc::Personne(format!("Demande {i}")),
+                    Bloc::Reflexion { texte: long.clone(), debut: Instant::now(), secondes: Some(2) },
+                    Bloc::Outil { id: i.to_string(), resume: "Lire(a.txt)".into(), etat: EtatOutil::Ok, apercu: long.clone(), vue: Vue::Rien },
+                    Bloc::Texte(format!("## Titre\n\n{long}\n\n```\nlet x = {i};\n```")),
+                ]
+            })
+            .collect();
+        for (nom, blocs) in [("un bloc", un_bloc), ("code", un_code), ("mélange", melange)] {
+            let ctx = egui::Context::default();
+            polices(&ctx);
+            style(&ctx);
+            let mut app = App::nouvelle(crate::config::Config::defaut(PathBuf::from(".")));
+            blocs.into_iter().for_each(|b| app.ajouter(b));
+            let mut fenetre = fenetre_d_essai(app);
+            let mut t = 0.0;
+            let mut dessiner = |molette: f32| {
+                let mut zone = (0.0, 0.0);
+                let _ = ctx.run(image(&mut t, molette), |ctx| {
+                    egui::TopBottomPanel::bottom("bas").show(ctx, |ui| fenetre.bas(ui, &mut Vec::new()));
+                    egui::CentralPanel::default().show(ctx, |ui| zone = fenetre.discussion(ui, &mut Vec::new()));
+                });
+                zone
+            };
+            let depart = (0..10).map(|_| dessiner(0.0)).fold((0.0, 0.0), |_, z| z);
+            assert!(depart.1 > 1000.0, "{nom} : on part du bas ({depart:?})");
+            let (mut avant, mut images) = (depart.1, 0);
+            while avant > 0.0 && images < 5000 {
+                let z = dessiner(3.0);
+                assert!(z.1 <= avant + 0.5, "{nom} : la vue redescend ({avant} puis {})", z.1);
+                (avant, images) = (z.1, images + 1);
+            }
+            assert_eq!(avant, 0.0, "{nom} : le haut est atteint");
+            for _ in 0..images + 200 {
+                avant = dessiner(-3.0).1;
+            }
+            assert!((avant - depart.1).abs() < 3.0, "{nom} : le bas est retrouvé ({avant} au lieu de {})", depart.1);
+        }
+    }
+
+    #[test]
+    fn un_long_texte_saisi_ne_recouvre_pas_la_conversation() {
+        let ctx = egui::Context::default();
+        polices(&ctx);
+        style(&ctx);
+        let mut fenetre = fenetre_d_essai(App::nouvelle(crate::config::Config::defaut(PathBuf::from("."))));
+        let (mut t, mut hauteur) = (0.0, 0.0);
+        let mut mesurer = |texte: String| {
+            fenetre.texte = texte;
+            for _ in 0..5 {
+                let _ = ctx.run(image(&mut t, 0.0), |ctx| {
+                    hauteur = egui::TopBottomPanel::bottom("bas").show(ctx, |ui| fenetre.bas(ui, &mut Vec::new())).response.rect.height();
+                });
+            }
+            hauteur
+        };
+        let vide = mesurer(String::new());
+        let long = mesurer("une ligne collée\n".repeat(300));
+        println!("saisie vide {vide}, longue {long}");
+        assert!(vide < 130.0, "{vide}");
+        assert!(long > 200.0 && long < 420.0, "{long}");
+        assert_eq!(mesurer(String::new()), vide, "la zone redevient petite une fois vidée");
+    }
+
     /// Une longue conversation, dessinée sans fenêtre : les blocs hors de la vue sont remplacés par un vide de même
     /// hauteur, la conversation ne doit donc pas changer de taille, et le dessin doit devenir plus rapide.
     #[test]
@@ -1429,16 +1528,12 @@ mod essais {
             app.ajouter(Bloc::Texte(format!("## Titre {i}\n\nUn **long** texte avec du `code`. {}\n\n- un\n- deux\n\n```\nlet x = {i};\n```", "mot ".repeat(80))));
             app.ajouter(Bloc::Outil { id: i.to_string(), resume: "Lire(a.txt)".into(), etat: EtatOutil::Ok, apercu: "3 lignes".into(), vue: Vue::Rien });
         }
-        let fenetre = Fenetre {
-            app, texte: String::new(), image: None, dessins: 0, image_demandee: false, erreur_image: Default::default(), conversations: Vec::new(),
-            dossiers: Vec::new(), listes_lues: None, choix_menu: 0, focus_voulu: false, dictee: crate::voix::Dictee::nouvelle(),
-            avant_dictee: String::new(), hauteurs: Default::default(),
-        };
+        let fenetre = fenetre_d_essai(app);
         let dessiner = || {
             let entree = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0))), ..Default::default() };
             let (mut hauteur, debut) = (0.0, Instant::now());
             let _ = ctx.run(entree, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| hauteur = fenetre.discussion(ui, &mut Vec::new()));
+                egui::CentralPanel::default().show(ctx, |ui| hauteur = fenetre.discussion(ui, &mut Vec::new()).0);
             });
             (hauteur, debut.elapsed())
         };

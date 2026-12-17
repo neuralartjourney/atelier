@@ -224,7 +224,7 @@ and more briefly Strata 0.2.32 with Swift Qwen4, LM Studio and `llama-server`. B
 - Limits: a command has 2 minutes by default and 10 at most; the model receives at most 30000 characters of a
   command's output (the rest is kept in a file); a file larger than 262144 bytes is read in pieces; the file list
   stops at 100 and the search at 250 results; the conversation is summarized automatically when it nears the
-  model's memory.
+  model's memory: the latest exchanges and the current request stay unchanged.
 - Settings, in `%USERPROFILE%\.atelier\settings.json` or `.atelier\settings.json` in a project: `strata_config`,
   `language`, `screen_control`, `base_url`, `model`, `effort`, `mode`, `max_tokens`, `permissions` (`allow` and `deny`, for example
   `"Shell(git status*)"`), `auto_engine`, `engine_command`, `engine_cwd`, `busy_processes`,

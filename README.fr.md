@@ -238,7 +238,7 @@ défauts sont les bienvenus.
 - Limites : une commande a 2 minutes par défaut et 10 au plus ; le modèle reçoit au plus 30000 caractères de la
   sortie d'une commande (le reste est gardé dans un fichier) ; un fichier de plus de 262144 octets se lit par
   morceaux ; la liste de fichiers s'arrête à 100 et la recherche à 250 résultats ; la conversation est résumée
-  d'office quand elle approche de la mémoire du modèle.
+  d'office quand elle approche de la mémoire du modèle : les derniers échanges et la demande en cours restent tels quels.
 - Réglages, dans `%USERPROFILE%\.atelier\settings.json` ou `.atelier\settings.json` dans un projet :
   `strata_config`, `language`, `screen_control`, `base_url`, `model`, `effort`, `mode`, `max_tokens`, `permissions` (`allow` et
   `deny`, par exemple `"Shell(git status*)"`), `auto_engine`, `engine_command`, `engine_cwd`, `busy_processes`,

@@ -130,13 +130,16 @@ pub struct Agent {
     pub http: ureq::Agent,
     pub systeme: String,
     pub dernier_usage: Option<Usage>,
+    /// Combien de messages le serveur avait comptés dans `dernier_usage` : les suivants (les résultats d'outils) s'estiment.
+    comptes: usize,
+    /// Ce que la personne a demandé pendant le tour en cours, mot pour mot : un résumé ne doit jamais le perdre.
+    demandes: Vec<String>,
     pub session: Session,
     pub fichiers_memoire: Vec<PathBuf>,
-    archives: u32,
 }
 
 fn consigne_resume() -> &'static str {
-    tm!("[RÉSUMÉ DEMANDÉ] La mémoire de cette conversation est presque pleine. Tout ce qui précède va être remplacé par le texte que vous écrivez maintenant : n'appelez aucun outil. Rédigez une note de passation factuelle qui permette de reprendre le travail sans rien redemander, avec ces rubriques :\n1. La demande de la personne et son but, avec ses mots quand ils comptent.\n2. Ce qui a été fait, dans l'ordre, et le résultat de chaque étape.\n3. Les fichiers, dossiers, commandes et valeurs qui comptent, avec leurs noms exacts.\n4. Les décisions prises et pourquoi.\n5. Les erreurs rencontrées et comment elles ont été réglées, ou non.\n6. Les consignes et préférences de la personne.\n7. Le travail en cours et la prochaine étape.\nN'écrivez que ce qui s'est vraiment passé.")
+    tm!("[RÉSUMÉ DEMANDÉ] La mémoire de cette conversation est presque pleine. Tout ce qui précède, sauf les tout derniers échanges qui restent à leur place, va être remplacé par le texte que vous écrivez maintenant : n'appelez aucun outil. Rédigez une note de passation factuelle qui permette de reprendre le travail sans rien redemander, avec ces rubriques :\n1. La demande de la personne et son but, avec ses mots quand ils comptent.\n2. Ce qui a été fait, dans l'ordre, et le résultat de chaque étape.\n3. Les fichiers, dossiers, commandes et valeurs qui comptent, avec leurs noms exacts.\n4. Les décisions prises et pourquoi.\n5. Les erreurs rencontrées et comment elles ont été réglées, ou non.\n6. Les consignes et préférences de la personne.\n7. L'action en cours, en détail : ce qui était en train d'être fait, pourquoi, ce que les derniers résultats ont appris et la prochaine étape exacte.\nN'écrivez que ce qui s'est vraiment passé.")
 }
 
 fn consigne_assistant() -> &'static str {
@@ -279,6 +282,56 @@ fn joindre_images(cfg: &Config, texte: &str) -> (Value, Vec<String>) {
     (Value::Array(parties), ecartees)
 }
 
+/// La taille d'un message pour le modèle, en caractères (une image compte pour un forfait, pas pour son codage).
+fn taille(m: &Value) -> usize {
+    let texte = |c: &Value| c.as_str().map_or(0, |s| s.chars().count());
+    let contenu = match &m["content"] {
+        Value::Array(parties) => parties.iter().map(|p| if p.get("text").is_some() { texte(&p["text"]) } else { 5000 }).sum(),
+        c => texte(c),
+    };
+    contenu + texte(&m["reasoning_content"]) + m.get("tool_calls").map_or(0, |a| a.to_string().chars().count())
+}
+
+/// Le nombre de jetons, estimé sans le serveur (environ 3,5 caractères chacun).
+fn jetons_estimes(messages: &[Value]) -> u64 {
+    messages.iter().map(taille).sum::<usize>() as u64 * 2 / 7
+}
+
+/// Les derniers échanges, à garder tels quels quand le reste est résumé : l'action en cours et ses résultats.
+/// Renvoie le rang du premier message gardé. Un résultat d'outil n'est jamais séparé de l'appel qui l'a demandé.
+fn debut_des_derniers(messages: &[Value], place: usize) -> usize {
+    let (mut debut, mut total) = (messages.len(), 0);
+    for (i, m) in messages.iter().enumerate().skip(1).rev() {
+        total += taille(m);
+        if m.get("role").and_then(Value::as_str) == Some("tool") {
+            continue;
+        }
+        // la dernière étape est gardée même si elle est longue (ses résultats seront raccourcis)
+        if total > place && debut < messages.len() {
+            break;
+        }
+        debut = i;
+        if total > place {
+            break;
+        }
+    }
+    debut
+}
+
+/// Raccourcit les longs résultats d'outils gardés pour qu'ils tiennent ensemble dans `place` caractères.
+fn faire_tenir(messages: &mut [Value], place: usize) {
+    if messages.iter().map(taille).sum::<usize>() <= place {
+        return;
+    }
+    let resultats = messages.iter().filter(|m| m["role"] == "tool").count().max(1);
+    let part = (place / resultats).max(500);
+    for m in messages.iter_mut().filter(|m| m["role"] == "tool") {
+        if let Some(c) = m.get("content").and_then(Value::as_str) {
+            m["content"] = json!(tools::tronquer_milieu(c, part));
+        }
+    }
+}
+
 fn raccourcir_pour_resume(messages: &[Value]) -> Vec<Value> {
     messages
         .iter()
@@ -335,8 +388,9 @@ impl Agent {
             http: api::agent_http(Duration::from_secs(900)),
             systeme,
             dernier_usage: None,
+            comptes: 0,
+            demandes: Vec::new(),
             fichiers_memoire: memoire,
-            archives: 0,
             cfg,
         }
     }
@@ -456,6 +510,7 @@ impl Agent {
         }
         let mut messages = std::mem::take(&mut self.messages);
         let avant = messages.len();
+        self.demandes = vec![texte.to_string()];
         messages.push(json!({"role": "user", "content": contenu}));
         let resultat = self.boucle(&mut messages, f, 0);
         if resultat.is_err() && messages.len() == avant + 1 {
@@ -476,6 +531,7 @@ impl Agent {
         let principal = profondeur == 0;
         let mut relance_vide = false;
         let mut reessai_contexte = false;
+        let mut resume_rate = false;
         // points d'étape : nombre d'étapes avec outils depuis le dernier point ; `pause` : la prochaine réponse est le point
         let mut etapes = 0u32;
         let mut pause = false;
@@ -483,8 +539,15 @@ impl Agent {
             if self.annule() {
                 return Err(t!("Interrompu.").to_string());
             }
-            if principal && self.contexte_presque_plein() {
-                self.compacter(messages, f, true)?;
+            if principal && !resume_rate && self.contexte_presque_plein(messages) {
+                if let Err(e) = self.compacter(messages, f, true) {
+                    if self.annule() {
+                        return Err(e);
+                    }
+                    // un résumé raté n'arrête pas l'action en cours : il reste de la place pour continuer un peu
+                    resume_rate = true;
+                    f.emettre(Ev::Info(t!("Le résumé n'a pas pu se faire ({raison}) ; le travail continue.", raison = e)));
+                }
             }
             let mut corps = self.corps(messages, profondeur);
             if pause {
@@ -537,7 +600,22 @@ impl Agent {
                 }
                 Err(ErreurApi::Contexte(_)) if principal && !reessai_contexte && messages.len() > 2 => {
                     reessai_contexte = true;
-                    self.compacter(messages, f, true)?;
+                    if let Err(e) = self.compacter(messages, f, true) {
+                        if self.annule() {
+                            return Err(e);
+                        }
+                        // dernier recours : les longs résultats d'outils sont raccourcis, et l'action continue
+                        let _ = self.archiver(messages);
+                        *messages = raccourcir_pour_resume(messages);
+                        self.dernier_usage = None;
+                        f.emettre(Ev::Info(t!("La mémoire du modèle est pleine : les anciens résultats ont été raccourcis pour continuer.").to_string()));
+                    }
+                    continue;
+                }
+                Err(ErreurApi::Contexte(_)) if !principal && !reessai_contexte => {
+                    // un assistant secondaire n'est pas résumé : ses longs résultats sont raccourcis
+                    reessai_contexte = true;
+                    *messages = raccourcir_pour_resume(messages);
                     continue;
                 }
                 Err(e) => return Err(e.message()),
@@ -580,6 +658,9 @@ impl Agent {
                 );
             }
             messages.push(message);
+            if principal {
+                self.comptes = messages.len();
+            }
 
             if pause && appels.is_empty() {
                 // le point d'étape est écrit : la main revient à la personne
@@ -670,6 +751,7 @@ impl Agent {
         let attente: Vec<String> = self.suite.lock().unwrap().drain(..).collect();
         for texte in &attente {
             messages.push(json!({"role": "user", "content": contenu_utilisateur(&self.cfg, texte)}));
+            self.demandes.push(texte.clone());
         }
         !attente.is_empty()
     }
@@ -744,21 +826,28 @@ impl Agent {
         self.dernier_usage.map(|u| u.prompt + u.reponse).unwrap_or(0)
     }
 
-    fn contexte_presque_plein(&self) -> bool {
-        self.cfg.max_context > 0 && self.contexte_utilise() >= seuil_compactage(&self.cfg)
+    /// Compte aussi ce qui est arrivé depuis la dernière réponse : sinon un long résultat d'outil ferait déborder la
+    /// mémoire avant qu'on s'en aperçoive.
+    fn contexte_presque_plein(&self, messages: &[Value]) -> bool {
+        let deja_compte = if self.dernier_usage.is_some() { self.comptes.min(messages.len()) } else { 0 };
+        self.cfg.max_context > 0 && self.contexte_utilise() + jetons_estimes(&messages[deja_compte..]) >= seuil_compactage(&self.cfg)
     }
 
-    /// Fait résumer la conversation par le modèle et remplace l'historique par ce résumé.
+    /// Garde l'historique complet dans un fichier neuf.
+    fn archiver(&self, messages: &[Value]) -> Option<PathBuf> {
+        let dossier = dossier_appli().join("archives");
+        std::fs::create_dir_all(&dossier).ok()?;
+        let archive = session::archive_neuve(&dossier, &self.session.id);
+        std::fs::write(&archive, texte_archive(messages)).ok().map(|_| archive)
+    }
+
+    /// Fait résumer la conversation par le modèle et remplace l'historique par ce résumé. Les derniers échanges restent
+    /// tels quels, et la demande en cours est gardée mot pour mot : l'action reprend là où elle en était.
     pub fn compacter(&mut self, messages: &mut Vec<Value>, f: &mut dyn Facade, en_cours: bool) -> Result<(), String> {
         if messages.len() < 2 {
             return Err(t!("Il n'y a pas encore assez de conversation à résumer.").to_string());
         }
         f.emettre(Ev::Activite(t!("Résumé de la conversation pour libérer de la mémoire…").to_string()));
-        self.archives += 1;
-        let archive = dossier_appli().join("archives").join(format!("{}-{}.md", self.session.id, self.archives));
-        let archive_ok = archive.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok())
-            && std::fs::write(&archive, texte_archive(messages)).is_ok();
-
         // Premier essai avec la conversation intacte : le serveur l'a déjà lue, seule la consigne s'ajoute.
         let mut a_resumer = messages.clone();
         let mut raccourci = false;
@@ -789,26 +878,45 @@ impl Agent {
                     // Toujours trop long : on ne garde que la moitié la plus récente.
                     let moitie = a_resumer.len() / 2;
                     let debut = (moitie..a_resumer.len())
-                        .find(|&i| a_resumer[i].get("role").and_then(Value::as_str) == Some("user"))
-                        .unwrap_or(moitie);
-                    a_resumer.drain(..debut);
+                        .find(|&i| a_resumer[i].get("role").and_then(Value::as_str) != Some("tool"))
+                        .unwrap_or(a_resumer.len());
+                    // le premier message reste : c'est la demande de départ, ou le résumé précédent
+                    a_resumer.drain(1..debut);
                 }
                 Err(e) => return Err(e.message()),
             }
         };
 
+        // Un cinquième de la mémoire au plus pour les derniers échanges (moins si la personne a demandé le résumé).
+        let place = (self.cfg.max_context / if en_cours { 5 } else { 20 }).min(25_000) as usize * 7 / 2;
+        let mut gardes = messages[debut_des_derniers(messages, place)..].to_vec();
+        faire_tenir(&mut gardes, place);
+
+        let archive = self.archiver(messages);
         let mut texte = format!("{}\n\n{}", entete_resume(), resume.trim());
-        if archive_ok {
+        if en_cours {
+            let visible = |d: &str| gardes.iter().any(|m| est_message_personne(m) && session::texte_de(&m["content"]).starts_with(d));
+            let demandes: Vec<String> = self.demandes.iter().filter(|d| !visible(d)).map(|d| tools::tronquer_milieu(d, 6000)).collect();
+            if !demandes.is_empty() {
+                texte.push_str(&tm!("\n\n# La demande en cours de la personne, mot pour mot\n{demande}", demande = demandes.join("\n\n")));
+            }
+            if !self.etat.taches.is_empty() {
+                let liste: Vec<String> = self.etat.taches.iter().map(|t| format!("- [{}] {}", t.etat, t.texte)).collect();
+                texte.push_str(&tm!("\n\n# La liste des étapes (TodoWrite)\n{liste}", liste = liste.join("\n")));
+            }
+        }
+        if let Some(archive) = &archive {
             texte.push_str(&tm!("\n\n[L'historique complet est dans le fichier {fichier} : le lire avec Read si un détail manque.]", fichier = archive.display()));
         }
         if en_cours {
-            texte.push_str(tm!("\n\n[Reprenez le travail là où il en était, sans redemander ce qui est déjà dit ci-dessus.]"));
+            texte.push_str(tm!("\n\n[Reprenez l'action en cours exactement là où elle en était, sans redemander ni refaire ce qui est déjà dit ci-dessus. Les derniers échanges, s'il y en a, suivent tels quels.]"));
         }
         messages.clear();
         messages.push(json!({"role": "user", "content": texte}));
+        messages.extend(gardes);
         self.dernier_usage = None;
         self.session.sauver(messages);
-        f.emettre(Ev::Info(if archive_ok {
+        f.emettre(Ev::Info(if let Some(archive) = &archive {
             t!("Conversation résumée pour libérer de la mémoire. L'historique complet est gardé dans {fichier}", fichier = archive.display())
         } else {
             t!("Conversation résumée pour libérer de la mémoire.").to_string()

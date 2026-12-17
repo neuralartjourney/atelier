@@ -155,6 +155,8 @@ fn rembobiner_coupe_avant_le_message_et_garde_une_copie_complete() {
     let _ = std::fs::remove_dir_all(&dossier);
     std::env::set_var("ATELIER_HOME", &dossier);
     let mut agent = Agent::nouveau(Config::defaut(std::path::PathBuf::from(".")));
+    // son propre dossier : les essais tournent ensemble et changent ATELIER_HOME chacun
+    agent.session = Session::reprise(&dossier.join("conversation.jsonl"), std::path::Path::new("."));
     agent.messages = vec![
         json!({"role": "user", "content": "Première demande"}),
         json!({"role": "assistant", "content": "Première réponse"}),
@@ -219,4 +221,124 @@ fn une_image_trop_lourde_est_signalee_et_le_texte_rendu_est_propre() {
     assert_eq!(ecartees, ["lourde.png"]);
     agent.messages = vec![json!({"role": "user", "content": contenu})];
     assert_eq!(agent.rembobiner(1, "").as_deref(), Some("regarde petite.png et lourde.png"));
+}
+
+/// Un faux serveur : `reponses[n]` répond à la n-ième demande (la dernière sert ensuite toujours). « PLEIN » répond
+/// que la mémoire du modèle déborde. Renvoie l'adresse et les demandes reçues.
+fn serveur_d_essai(reponses: Vec<Value>) -> (String, Arc<Mutex<Vec<Value>>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let adresse = format!("http://{}", ecoute.local_addr().unwrap());
+    let recues: Arc<Mutex<Vec<Value>>> = Default::default();
+    let r = recues.clone();
+    std::thread::spawn(move || {
+        for mut flux in ecoute.incoming().flatten() {
+            let mut lecteur = BufReader::new(flux.try_clone().unwrap());
+            let mut longueur = 0usize;
+            loop {
+                let mut l = String::new();
+                if lecteur.read_line(&mut l).unwrap_or(0) == 0 || l.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = l.to_lowercase().strip_prefix("content-length:") {
+                    longueur = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut corps = vec![0u8; longueur];
+            let _ = lecteur.read_exact(&mut corps);
+            let n = {
+                let mut r = r.lock().unwrap();
+                r.push(serde_json::from_slice(&corps).unwrap());
+                r.len()
+            };
+            let delta = &reponses[(n - 1).min(reponses.len() - 1)];
+            if delta == "PLEIN" {
+                let m = r#"{"error":{"message":"the request exceeds the available context size"}}"#;
+                let _ = write!(flux, "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{m}", m.len());
+                continue;
+            }
+            let d = json!({"choices": [{"index": 0, "delta": delta, "finish_reason": "stop"}]});
+            let _ = write!(flux, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {d}\n\ndata: [DONE]\n\n");
+        }
+    });
+    (adresse, recues)
+}
+
+fn agent_d_essai(nom: &str, adresse: String) -> Agent {
+    let dossier = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("essais").join(nom);
+    let _ = std::fs::remove_dir_all(&dossier);
+    std::fs::create_dir_all(&dossier).unwrap();
+    std::env::set_var("ATELIER_HOME", &dossier);
+    let mut cfg = Config::defaut(dossier);
+    cfg.base_url = adresse;
+    cfg.max_context = 32_768;
+    Agent::nouveau(cfg)
+}
+
+/// Un long travail déjà fait, puis un appel d'outil dont le résultat vient d'arriver.
+fn long_travail() -> Vec<Value> {
+    let mut m = vec![json!({"role": "user", "content": "Vieille demande"})];
+    for i in 0..20 {
+        m.push(json!({"role": "assistant", "content": "", "tool_calls": [{"id": format!("a{i}"), "type": "function", "function": {"name": "Read", "arguments": "{}"}}]}));
+        m.push(json!({"role": "tool", "tool_call_id": format!("a{i}"), "name": "Read", "content": format!("RESULTAT-{i} {}", "x".repeat(4000))}));
+    }
+    m
+}
+
+#[test]
+fn un_resume_garde_l_action_en_cours_et_la_demande_mot_pour_mot() {
+    let (adresse, recues) = serveur_d_essai(vec![json!({"content": "NOTE"}), json!({"content": "Fini."})]);
+    let mut agent = agent_d_essai("resume-action", adresse);
+    agent.demandes = vec!["Ma demande exacte".to_string()];
+    agent.etat.taches = vec![tools::Tache { texte: "Lire la touche".into(), etat: "in_progress".into() }];
+    let mut messages = long_travail();
+    agent.boucle(&mut messages, &mut FacadeMuette, 0).unwrap();
+    let recues = recues.lock().unwrap();
+    assert_eq!(recues.len(), 2, "un résumé, puis la suite du travail");
+    let suite = recues[1]["messages"].as_array().unwrap();
+    let resume = suite[1]["content"].as_str().unwrap();
+    for attendu in ["NOTE", "Ma demande exacte", "Lire la touche"] {
+        assert!(resume.contains(attendu), "{attendu} manque : {resume}");
+    }
+    assert!(!suite.iter().any(|m| m.to_string().contains("RESULTAT-2 ")), "l'ancien est bien retiré");
+    assert!(suite.last().unwrap()["content"].as_str().unwrap().starts_with("RESULTAT-19 "), "le dernier résultat est toujours là");
+    // chaque résultat gardé suit l'appel qui l'a demandé
+    assert_eq!(suite[2]["role"], "assistant");
+    let place: usize = suite[2..].iter().map(taille).sum();
+    assert!(place <= 32_768 / 5 * 7 / 2 + 100, "{place}");
+}
+
+#[test]
+fn un_message_qui_declenche_un_resume_reste_entier() {
+    let (adresse, recues) = serveur_d_essai(vec![json!({"content": "NOTE"}), json!({"content": "Fini."})]);
+    let mut agent = agent_d_essai("resume-message", adresse);
+    agent.messages = long_travail();
+    agent.tour("Nouvelle demande précise", &mut FacadeMuette).unwrap();
+    let recues = recues.lock().unwrap();
+    let suite = recues[1]["messages"].as_array().unwrap();
+    assert_eq!(suite.last().unwrap()["content"], "Nouvelle demande précise");
+    assert_eq!(suite.iter().filter(|m| m.to_string().contains("Nouvelle demande précise")).count(), 1, "sans doublon");
+}
+
+#[test]
+fn un_resume_impossible_n_arrete_pas_le_travail() {
+    // le résumé revient vide : le travail continue quand même
+    let (adresse, recues) = serveur_d_essai(vec![json!({"content": ""}), json!({"content": "Fini."})]);
+    let mut agent = agent_d_essai("resume-rate", adresse);
+    let mut messages = long_travail();
+    let avant = messages.len();
+    assert_eq!(agent.boucle(&mut messages, &mut FacadeMuette, 0).unwrap(), "Fini.");
+    assert_eq!((recues.lock().unwrap().len(), messages.len()), (2, avant + 1), "rien n'est perdu");
+    // un assistant secondaire dont la mémoire déborde raccourcit ses résultats et finit
+    let (adresse, _) = serveur_d_essai(vec![json!("PLEIN"), json!({"content": "Trouvé."})]);
+    let mut agent = agent_d_essai("secondaire", adresse);
+    assert_eq!(agent.boucle(&mut long_travail(), &mut FacadeMuette, 1).unwrap(), "Trouvé.");
+}
+
+#[test]
+fn un_resultat_enorme_est_garde_raccourci() {
+    let mut m = vec![json!({"role": "user", "content": "a"}), json!({"role": "assistant", "content": "", "tool_calls": []}), json!({"role": "tool", "content": "z".repeat(200_000)})];
+    assert_eq!(debut_des_derniers(&m, 10_000), 1);
+    faire_tenir(&mut m[1..], 10_000);
+    assert!(taille(&m[2]) < 10_200);
 }

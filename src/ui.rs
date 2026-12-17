@@ -135,10 +135,11 @@ impl Facade for FacadeCanal {
 
 /// Le fil qui possède l'assistant et exécute les ordres de l'écran.
 /// Une panne dans un ordre ne l'arrête pas : la conversation est relue sur le disque et la fenêtre reprend la main.
-fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>) {
+fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>, ouverte: Arc<Mutex<PathBuf>>) {
     let mut f = FacadeCanal { tx };
     while let Ok(cmd) = rx.recv() {
         let panne = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| executer_ordre(&mut agent, cmd, &mut f)));
+        *ouverte.lock().unwrap() = agent.session.fichier.clone();
         match panne {
             Ok(true) => {}
             Ok(false) => break,
@@ -360,6 +361,8 @@ pub struct App {
     /// « Envoyer maintenant » : couper la réponse en cours (partagé avec l'assistant), et savoir s'il écrit.
     coupe: Arc<AtomicBool>,
     genere: Arc<AtomicBool>,
+    /// Le fichier de la conversation ouverte : c'est lui qui la désigne dans la liste, pas son nom.
+    pub ouverte: Arc<Mutex<PathBuf>>,
     tx_cmd: Sender<Cmd>,
     rx_msg: Receiver<Msg>,
     tx_msg: Sender<Msg>,
@@ -380,7 +383,9 @@ impl App {
         let (tx_cmd, rx_cmd) = mpsc::channel();
         let (tx_msg, rx_msg) = mpsc::channel();
         let tx = tx_msg.clone();
-        std::thread::spawn(move || fil_agent(agent, rx_cmd, tx));
+        let ouverte = Arc::new(Mutex::new(agent.session.fichier.clone()));
+        let o = ouverte.clone();
+        std::thread::spawn(move || fil_agent(agent, rx_cmd, tx, o));
         let adresse = Arc::new(Mutex::new(cfg.base_url.clone()));
         let avis = cfg.avis_reglages_ignores();
         App {
@@ -413,6 +418,7 @@ impl App {
             annule,
             coupe,
             genere,
+            ouverte,
             tx_cmd,
             rx_msg,
             tx_msg,
