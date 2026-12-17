@@ -5,9 +5,16 @@
 use std::path::{Path, PathBuf};
 
 /// Les fichiers à joindre d'après le presse-papiers : des fichiers copiés, ou une image enregistrée dans `dossier`.
-/// Vide s'il n'y a que du texte (ou rien).
-pub fn a_joindre(dossier: &Path) -> Vec<PathBuf> {
+/// Vide s'il n'y a que du texte (ou rien) ; une erreur si une image est là mais n'a pas pu être lue.
+pub fn a_joindre(dossier: &Path) -> Result<Vec<PathBuf>, String> {
     systeme::lire(dossier)
+}
+
+/// Vrai si Ctrl+V a été pressé dans la fenêtre depuis l'appel précédent. La fenêtre (egui-winit) avale Ctrl+V
+/// quand le presse-papiers ne contient pas de texte, ce qui est le cas d'une capture d'écran : on demande donc
+/// l'état des touches à Windows directement.
+pub fn ctrl_v_presse() -> bool {
+    systeme::ctrl_v_presse()
 }
 
 /// Une image brute du presse-papiers (format DIB de Windows : en-tête puis pixels) en PNG.
@@ -60,20 +67,45 @@ mod systeme {
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
 
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
+    use std::sync::atomic::{AtomicI16, Ordering};
+
     const CF_DIB: u32 = 8;
     const CF_HDROP: u32 = 15;
+    const VK_V: i32 = 0x56;
 
-    pub fn lire(dossier: &Path) -> Vec<PathBuf> {
+    /// Dernier état « bascule » de la touche V : Windows inverse ce bit à chaque appui.
+    static BASCULE_V: AtomicI16 = AtomicI16::new(-1);
+
+    pub fn ctrl_v_presse() -> bool {
+        // GetKeyState suit les messages clavier reçus par cette fenêtre : rien n'est vu quand elle n'a pas la main
+        let (v, ctrl) = unsafe { (GetKeyState(VK_V), GetKeyState(VK_CONTROL as i32)) };
+        let bascule = v & 1;
+        let avant = BASCULE_V.swap(bascule, Ordering::Relaxed);
+        let appui_neuf = avant != -1 && avant != bascule;
+        appui_neuf && (ctrl as u16 & 0x8000) != 0
+    }
+
+    pub fn lire(dossier: &Path) -> Result<Vec<PathBuf>, String> {
         unsafe {
-            if OpenClipboard(std::ptr::null_mut()) == 0 {
-                return Vec::new();
+            // juste après une capture, l'outil de capture ou l'historique du presse-papiers le tient encore un instant
+            let mut ouvert = false;
+            for _ in 0..20 {
+                if OpenClipboard(std::ptr::null_mut()) != 0 {
+                    ouvert = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            if !ouvert {
+                return Err("Le presse-papiers est occupé : refaites Ctrl+V.".to_string());
             }
             let resultat = if IsClipboardFormatAvailable(CF_HDROP) != 0 {
-                fichiers()
+                Ok(fichiers())
             } else if IsClipboardFormatAvailable(CF_DIB) != 0 {
-                image(dossier).into_iter().collect()
+                image(dossier).map(|c| vec![c])
             } else {
-                Vec::new()
+                Ok(Vec::new())
             };
             CloseClipboard();
             resultat
@@ -96,20 +128,22 @@ mod systeme {
             .collect()
     }
 
-    unsafe fn image(dossier: &Path) -> Option<PathBuf> {
+    unsafe fn image(dossier: &Path) -> Result<PathBuf, String> {
+        let echec = |pourquoi: &str| format!("Image du presse-papiers non lue : {pourquoi}.");
         let h = GetClipboardData(CF_DIB);
         if h.is_null() {
-            return None;
+            return Err(echec("Windows ne l'a pas donnée"));
         }
         let p = GlobalLock(h) as *const u8;
         if p.is_null() {
-            return None;
+            return Err(echec("Windows ne l'a pas donnée"));
         }
         let dib = std::slice::from_raw_parts(p, GlobalSize(h)).to_vec();
         GlobalUnlock(h);
-        std::fs::create_dir_all(dossier).ok()?;
+        std::fs::create_dir_all(dossier).map_err(|e| echec(&e.to_string()))?;
         let chemin = dossier.join(format!("colle-{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S-%3f")));
-        super::dib_en_png(&dib, &chemin).ok().map(|_| chemin)
+        super::dib_en_png(&dib, &chemin).map_err(|e| echec(&e))?;
+        Ok(chemin)
     }
 }
 
@@ -117,8 +151,12 @@ mod systeme {
 mod systeme {
     use std::path::{Path, PathBuf};
 
-    pub fn lire(_dossier: &Path) -> Vec<PathBuf> {
-        Vec::new()
+    pub fn lire(_dossier: &Path) -> Result<Vec<PathBuf>, String> {
+        Ok(Vec::new())
+    }
+
+    pub fn ctrl_v_presse() -> bool {
+        false
     }
 }
 

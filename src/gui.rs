@@ -1242,18 +1242,22 @@ impl eframe::App for Fenetre {
             self.joindre(deposes);
         }
         // Ctrl+V : une capture d'écran ou des fichiers copiés sont joints comme des fichiers déposés
-        // (du simple texte, lui, est collé par la zone de saisie elle-même)
-        let coller = ctx.input(|i| {
-            i.events.iter().any(|e| match e {
-                egui::Event::Paste(_) => true,
-                egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } => modifiers.command,
-                _ => false,
-            })
-        });
+        // (du simple texte, lui, est collé par la zone de saisie elle-même). Sans texte dans le presse-papiers,
+        // la fenêtre ne signale pas Ctrl+V : on le demande aussi à Windows (appelé à chaque image, pour suivre la touche).
+        let ctrl_v_windows = crate::presse_papiers::ctrl_v_presse();
+        let coller = ctrl_v_windows
+            || ctx.input(|i| {
+                i.events.iter().any(|e| match e {
+                    egui::Event::Paste(_) => true,
+                    egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } => modifiers.command,
+                    _ => false,
+                })
+            });
         if coller {
-            let colles = crate::presse_papiers::a_joindre(&crate::config::dossier_appli().join("collages"));
-            if !colles.is_empty() {
-                self.joindre(colles);
+            match crate::presse_papiers::a_joindre(&crate::config::dossier_appli().join("collages")) {
+                Ok(colles) if !colles.is_empty() => self.joindre(colles),
+                Ok(_) => {}
+                Err(e) => self.app.note = Some((e, Instant::now())),
             }
         }
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
