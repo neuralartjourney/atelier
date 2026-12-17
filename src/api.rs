@@ -90,9 +90,20 @@ pub fn agent_http(lecture: Duration) -> ureq::Agent {
     let mut b = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(4))
         .timeout_read(lecture)
-        .user_agent("atelier/0.1");
+        .user_agent(concat!("atelier/", env!("CARGO_PKG_VERSION")));
     if let Ok(tls) = native_tls::TlsConnector::new() {
         b = b.tls_connector(Arc::new(tls));
+    }
+    b.build()
+}
+
+/// Pour les petites questions : un délai court en tout. Le chiffrement n'est préparé que pour une adresse « https ».
+fn agent_court(base_url: &str, delai: Duration) -> ureq::Agent {
+    let mut b = ureq::AgentBuilder::new().timeout(delai);
+    if base_url.starts_with("https://") {
+        if let Ok(tls) = native_tls::TlsConnector::new() {
+            b = b.tls_connector(Arc::new(tls));
+        }
     }
     b.build()
 }
@@ -101,7 +112,7 @@ pub fn agent_http(lecture: Duration) -> ureq::Agent {
 /// LM Studio et Ollama n'ont pas la page « /health » de Strata (LM Studio y répond par une erreur) : s'ils donnent
 /// leur liste de modèles, ils sont prêts.
 pub fn sante(base_url: &str, delai: Duration) -> Option<Sante> {
-    let agent = ureq::AgentBuilder::new().timeout(delai).build();
+    let agent = agent_court(base_url, delai);
     let lue = match agent.get(&format!("{base_url}/health")).call() {
         Ok(rep) => serde_json::from_reader::<_, Value>(rep.into_reader()).ok(),
         // llama.cpp (llama-server) répond « 503 » tant qu'il charge le modèle : il est là, pas encore prêt
@@ -109,7 +120,7 @@ pub fn sante(base_url: &str, delai: Duration) -> Option<Sante> {
         Err(_) => None,
     };
     let Some(v) = lue.filter(|v| v.is_object() && v.get("error").is_none()) else {
-        return lister_modeles(base_url, delai).map(|_| Sante { charge: true, ..Sante::default() });
+        return lister_modeles(base_url, cle(), delai).map(|_| Sante { charge: true, ..Sante::default() });
     };
     let images = match v.get("vision") {
         Some(Value::Bool(b)) => *b,
@@ -126,9 +137,12 @@ pub fn sante(base_url: &str, delai: Duration) -> Option<Sante> {
 
 /// Les modèles que propose un serveur « comme OpenAI » (LM Studio, Ollama, llama.cpp...) : sa page « /v1/models ».
 /// Les modèles qui ne savent pas discuter (« embed... ») sont écartés. Rien si le serveur ne répond pas.
-pub fn lister_modeles(base_url: &str, delai: Duration) -> Option<Vec<String>> {
-    let agent = ureq::AgentBuilder::new().timeout(delai).build();
-    let rep = agent.get(&format!("{base_url}/v1/models")).call().ok()?;
+pub fn lister_modeles(base_url: &str, cle: Option<String>, delai: Duration) -> Option<Vec<String>> {
+    let mut demande = agent_court(base_url, delai).get(&format!("{base_url}/v1/models"));
+    if let Some(c) = cle {
+        demande = demande.set("Authorization", &format!("Bearer {c}"));
+    }
+    let rep = demande.call().ok()?;
     let v: Value = serde_json::from_reader(rep.into_reader()).ok()?;
     let liste = v.get("data")?.as_array()?;
     Some(
@@ -158,7 +172,25 @@ fn parle_du_contexte(message: &str) -> bool {
     m.contains("context") && (m.contains("fit") || m.contains("exceed") || m.contains("too long") || m.contains("tokens"))
 }
 
+/// Envoie la demande et attend le début de la réponse.
+fn envoyer(demande: ureq::Request, texte: &str) -> Result<ureq::Response, ErreurApi> {
+    match demande.send_string(texte) {
+        Ok(r) => Ok(r),
+        // /health répond sans clé : le serveur semble prêt, mais il en demande une pour travailler
+        Err(ureq::Error::Status(401, _)) => Err(ErreurApi::Serveur(
+            401,
+            t!("Le serveur de Strata demande une clé d'accès. Indiquez-la dans les réglages d'Atelier (« api_key »), ou arrêtez le Strata lancé à part (strata launch --stop) pour qu'Atelier lance le sien.").to_string(),
+        )),
+        Err(ureq::Error::Status(code, r)) => {
+            let m = message_erreur(&r.into_string().unwrap_or_default());
+            Err(if (code == 400 || code == 413) && parle_du_contexte(&m) { ErreurApi::Contexte(m) } else { ErreurApi::Serveur(code, m) })
+        }
+        Err(e) => Err(ErreurApi::Injoignable(e.to_string())),
+    }
+}
+
 enum Ligne {
+    Echec(ErreurApi),
     Donnee(String),
     Fin,
     Erreur(String),
@@ -178,31 +210,22 @@ pub fn discuter(
     if let Some(cle) = cle() {
         demande = demande.set("Authorization", &format!("Bearer {cle}"));
     }
-    let rep = match demande.send_string(&texte) {
-        Ok(r) => r,
-        Err(ureq::Error::Status(401, _)) => {
-            // /health répond sans clé : le serveur semble prêt, mais il en demande une pour travailler
-            return Err(ErreurApi::Serveur(
-                401,
-                t!("Le serveur de Strata demande une clé d'accès. Indiquez-la dans les réglages d'Atelier (« api_key »), ou arrêtez le Strata lancé à part (strata launch --stop) pour qu'Atelier lance le sien.").to_string(),
-            ));
-        }
-        Err(ureq::Error::Status(code, r)) => {
-            let corps = r.into_string().unwrap_or_default();
-            let m = message_erreur(&corps);
-            if (code == 400 || code == 413) && parle_du_contexte(&m) {
-                return Err(ErreurApi::Contexte(m));
-            }
-            return Err(ErreurApi::Serveur(code, m));
-        }
-        Err(e) => return Err(ErreurApi::Injoignable(e.to_string())),
-    };
-
-    // La lecture se fait dans un fil à part : l'interruption est immédiate pour la personne,
+    // L'envoi et la lecture se font dans un fil à part : l'interruption est immédiate pour la personne, même quand
+    // le serveur n'a pas encore commencé à répondre (LM Studio se tait tant qu'il lit la conversation),
     // et le fil ferme la connexion (ce qui arrête le modèle) dès la ligne suivante.
     let (tx, rx) = mpsc::channel::<Ligne>();
     let drapeau = annule.clone();
     std::thread::spawn(move || {
+        let rep = match envoyer(demande, &texte) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = tx.send(Ligne::Echec(e));
+                return;
+            }
+        };
+        if drapeau.load(Ordering::Relaxed) {
+            return;
+        }
         let mut lecteur = BufReader::new(rep.into_reader());
         let mut tampon: Vec<u8> = Vec::new();
         loop {
@@ -245,6 +268,7 @@ pub fn discuter(
         };
         let donnee = match ligne {
             Ligne::Donnee(d) => d,
+            Ligne::Echec(e) => return Err(e),
             Ligne::Fin => break,
             Ligne::Erreur(e) => {
                 if fini {
@@ -391,7 +415,7 @@ mod essais_moteur_externe {
     #[test]
     fn lm_studio_ou_ollama_sont_reconnus_par_leur_liste_de_modeles() {
         let adresse = faux_lm_studio();
-        let liste = lister_modeles(&adresse, Duration::from_secs(2)).unwrap();
+        let liste = lister_modeles(&adresse, None, Duration::from_secs(2)).unwrap();
         assert_eq!(liste, vec!["qwen3-8b".to_string(), "gemma-3-12b".to_string()]);
         let s = sante(&adresse, Duration::from_secs(2)).expect("le serveur doit être vu comme prêt");
         assert!(s.charge);

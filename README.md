@@ -229,6 +229,11 @@ and more briefly Strata 0.2.32 with Swift Qwen4, LM Studio and `llama-server`. B
   `language`, `screen_control`, `base_url`, `model`, `effort`, `mode`, `max_tokens`, `permissions` (`allow` and `deny`, for example
   `"Shell(git status*)"`), `auto_engine`, `engine_command`, `engine_cwd`, `busy_processes`,
   `shell_default_timeout_ms`, `shell_max_timeout_ms`, `shell_output_max`, `autocompact_pct`.
+- A project's own settings cannot grant it rights, since a downloaded folder could contain some. Those that start a
+  program, change the server address, control the screen, allow actions (`allow`) or remove approval requests are
+  ignored, and Atelier says so. For a folder you trust, add its path to `trusted_projects` in your own settings.
+- A `deny` rule also applies to each command of a chain (`a; b`), and a path accepts a star: `"Read(*.env)"`,
+  `"Read(C:\\secret\\*)"`. It is a safeguard, not an airtight wall.
 - Data: conversations in `%USERPROFILE%\.atelier\sessions\`, full histories after a summary in `archives\`,
   long command outputs in `sorties\`. Instructions read at the start of every conversation:
   `%USERPROFILE%\.atelier\ATELIER.md`, then `ATELIER.md`, `AGENTS.md` and `CLAUDE.md` of the project.

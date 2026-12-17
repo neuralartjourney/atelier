@@ -134,12 +134,32 @@ impl Facade for FacadeCanal {
 }
 
 /// Le fil qui possède l'assistant et exécute les ordres de l'écran.
+/// Une panne dans un ordre ne l'arrête pas : la conversation est relue sur le disque et la fenêtre reprend la main.
 fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>) {
     let mut f = FacadeCanal { tx };
     while let Ok(cmd) = rx.recv() {
+        let panne = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| executer_ordre(&mut agent, cmd, &mut f)));
+        match panne {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(_) => {
+                agent.genere.store(false, Ordering::Relaxed);
+                if agent.messages.is_empty() {
+                    agent.messages = session::charger(&agent.session.fichier).unwrap_or_default();
+                }
+                f.emettre(Ev::Erreur(t!("Atelier a rencontré une panne interne pendant cette action. La conversation est gardée : vous pouvez continuer.").to_string()));
+                f.emettre(Ev::FinTour);
+            }
+        }
+    }
+}
+
+/// Exécute un ordre de l'écran. Faux quand il faut s'arrêter.
+fn executer_ordre(agent: &mut Agent, cmd: Cmd, f: &mut FacadeCanal) -> bool {
+    {
         match cmd {
             Cmd::Tour(texte) => {
-                let _ = agent.tour(&texte, &mut f);
+                let _ = agent.tour(&texte, f);
             }
             Cmd::Shell(commande) => {
                 agent.annule.store(false, Ordering::Relaxed);
@@ -153,7 +173,7 @@ fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>) {
                 agent.session.sauver(&agent.messages);
                 f.emettre(Ev::FinTour);
             }
-            Cmd::Compacter => agent.compacter_a_la_demande(&mut f),
+            Cmd::Compacter => agent.compacter_a_la_demande(f),
             Cmd::Effacer => {
                 agent.effacer();
                 f.emettre(Ev::Efface);
@@ -219,12 +239,18 @@ fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>) {
                 }
             }
             Cmd::Annuler => match tools::annuler_derniere(&mut agent.etat) {
-                Ok(chemin) => f.emettre(Ev::Info(t!("Modification défaite : {chemin} est revenu à son état d'avant.", chemin = chemin.display()))),
+                Ok((chemin, copie)) => {
+                    f.emettre(Ev::Info(t!("Modification défaite : {chemin} est revenu à son état d'avant.", chemin = chemin.display())));
+                    if let Some(c) = copie {
+                        f.emettre(Ev::Info(t!("Ce fichier avait encore changé depuis : cette version est gardée dans {copie}.", copie = c.display())));
+                    }
+                }
                 Err(e) => f.emettre(Ev::Erreur(e)),
             },
-            Cmd::Quitter => break,
+            Cmd::Quitter => return false,
         }
     }
+    true
 }
 
 struct Accord {
@@ -356,9 +382,10 @@ impl App {
         let tx = tx_msg.clone();
         std::thread::spawn(move || fil_agent(agent, rx_cmd, tx));
         let adresse = Arc::new(Mutex::new(cfg.base_url.clone()));
+        let avis = cfg.avis_reglages_ignores();
         App {
             cfg,
-            blocs: Vec::new(),
+            blocs: avis.into_iter().map(|t| Entree { bloc: Bloc::Info(t), cache: None }).collect(),
             saisie: Saisie::default(),
             historique: Vec::new(),
             pos_historique: None,
@@ -1299,15 +1326,13 @@ impl App {
             return;
         };
         let fichier = std::env::temp_dir().join("atelier-copie.txt");
-        let ok = std::fs::write(&fichier, &texte).is_ok()
-            && std::process::Command::new("powershell")
-                .args(["-NoProfile", "-Command", &format!("Get-Content -Raw -Encoding UTF8 -LiteralPath '{}' | Set-Clipboard", fichier.display())])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
+        let mut c = std::process::Command::new("powershell");
+        c.args(["-NoProfile", "-Command", &format!("Get-Content -Raw -Encoding UTF8 -LiteralPath '{}' | Set-Clipboard", fichier.display().to_string().replace('\'', "''"))])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        moteur::sans_fenetre(&mut c);
+        let ok = std::fs::write(&fichier, &texte).is_ok() && c.status().map(|s| s.success()).unwrap_or(false);
         let _ = std::fs::remove_file(&fichier);
         self.info(if ok { t!("Dernière réponse copiée.") } else { t!("La copie n'a pas marché.") });
     }

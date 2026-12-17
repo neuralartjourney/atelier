@@ -117,7 +117,16 @@ pub struct Config {
     /// Le modèle vient d'un autre programme que Strata (LM Studio, Ollama...) : son nom. Atelier ne lance alors
     /// aucun moteur (réglage « external_engine »).
     pub externe: Option<String>,
+    /// Les réglages du projet qui n'ont pas été suivis, parce qu'ils donneraient du pouvoir à un dossier inconnu.
+    pub reglages_ignores: Vec<String>,
 }
+
+/// Les réglages qu'un projet ne peut pas poser lui-même : ils lancent un programme, changent l'adresse où part la
+/// conversation, ou retirent des demandes d'accord. Un dossier téléchargé pourrait sinon les contenir.
+const REGLAGES_RESERVES: [&str; 12] = [
+    "engine_command", "engine_cwd", "strata_config", "auto_engine", "external_engine", "base_url", "api_key", "voice_exe", "voice_model",
+    "screen_control", "trusted_projects", "busy_processes",
+];
 
 pub fn dossier_utilisateur() -> PathBuf {
     std::env::var_os("USERPROFILE")
@@ -233,7 +242,7 @@ pub const MOTEURS_EXTERNES: [(&str, &str); 2] = [("LM Studio", "http://127.0.0.1
 pub fn chercher_moteurs_externes() -> Vec<(String, String, String)> {
     let mut trouves = Vec::new();
     for (programme, adresse) in MOTEURS_EXTERNES {
-        for modele in crate::api::lister_modeles(adresse, std::time::Duration::from_millis(1500)).unwrap_or_default() {
+        for modele in crate::api::lister_modeles(adresse, None, std::time::Duration::from_millis(1500)).unwrap_or_default() {
             trouves.push((programme.to_string(), adresse.to_string(), modele));
         }
     }
@@ -285,7 +294,11 @@ fn modifier_reglages(changer: impl FnOnce(&mut serde_json::Map<String, Value>)) 
     }
     if std::fs::create_dir_all(&dossier).is_ok() {
         if let Ok(texte) = serde_json::to_string_pretty(&reglages) {
-            let _ = std::fs::write(fichier, texte);
+            // écrit à côté puis mis en place d'un coup : une coupure ne laisse pas un réglage à moitié écrit
+            let provisoire = dossier.join("settings.json.tmp");
+            if std::fs::write(&provisoire, texte).is_ok() {
+                let _ = std::fs::rename(&provisoire, &fichier);
+            }
         }
     }
 }
@@ -366,6 +379,7 @@ impl Config {
             voix_modele: None,
             voix_langue: None,
             externe: None,
+            reglages_ignores: Vec::new(),
         }
     }
 
@@ -479,7 +493,53 @@ impl Config {
 
     /// Applique un fichier de réglages de l'appli (global, puis celui du projet).
     pub fn appliquer_reglages(&mut self, chemin: &Path) {
-        let Some(v) = lire_json(chemin) else { return };
+        if let Some(v) = lire_json(chemin) {
+            self.appliquer_valeurs(&v);
+        }
+    }
+
+    /// Le fichier de réglages d'un projet (`.atelier\\settings.json`). Il peut restreindre ou préciser, jamais
+    /// s'accorder des droits, sauf si la personne a nommé ce dossier dans « trusted_projects » de ses propres réglages.
+    fn appliquer_reglages_projet(&mut self, chemin: &Path, global: &Path) {
+        if crate::tools::cle(chemin) == crate::tools::cle(global) {
+            return;
+        }
+        let Some(mut v) = lire_json(chemin) else { return };
+        let ici = crate::tools::cle(&self.cwd);
+        let de_confiance = lire_json(global)
+            .and_then(|g| g.get("trusted_projects").and_then(Value::as_array).cloned())
+            .is_some_and(|l| l.iter().filter_map(Value::as_str).any(|d| crate::tools::cle(Path::new(d)).trim_end_matches('\\') == ici.trim_end_matches('\\')));
+        if !de_confiance {
+            if let Some(o) = v.as_object_mut() {
+                for nom in REGLAGES_RESERVES {
+                    if o.remove(nom).is_some() {
+                        self.reglages_ignores.push(nom.to_string());
+                    }
+                }
+                let mode = o.get("mode").and_then(Value::as_str).and_then(Mode::depuis);
+                if mode.is_some_and(|m| !matches!(m, Mode::Normal | Mode::Plan | Mode::SansQuestion)) {
+                    o.remove("mode");
+                    self.reglages_ignores.push("mode".to_string());
+                }
+                if o.get_mut("permissions").and_then(Value::as_object_mut).is_some_and(|p| p.remove("allow").is_some()) {
+                    self.reglages_ignores.push("permissions.allow".to_string());
+                }
+            }
+        }
+        self.appliquer_valeurs(&v);
+    }
+
+    /// Ce qu'on dit à la personne quand des réglages du projet n'ont pas été suivis.
+    pub fn avis_reglages_ignores(&self) -> Option<String> {
+        (!self.reglages_ignores.is_empty()).then(|| {
+            t!(
+                "Ce dossier contient des réglages d'Atelier qui lui donneraient des droits ; ils n'ont pas été suivis : {liste}. Si vous avez confiance en ce dossier, ajoutez-le à « trusted_projects » dans vos propres réglages.",
+                liste = self.reglages_ignores.join(", ")
+            )
+        })
+    }
+
+    fn appliquer_valeurs(&mut self, v: &Value) {
         if let Some(s) = v.get("strata_config").and_then(Value::as_str) {
             self.strata_config = PathBuf::from(s);
             self.appliquer_strata();
@@ -572,9 +632,10 @@ impl Config {
             c.strata_config = s;
         }
         c.appliquer_strata();
-        c.appliquer_reglages(&dossier_appli().join("settings.json"));
+        let global = dossier_appli().join("settings.json");
+        c.appliquer_reglages(&global);
         let projet = c.cwd.join(".atelier").join("settings.json");
-        c.appliquer_reglages(&projet);
+        c.appliquer_reglages_projet(&projet, &global);
         if let Ok(u) = std::env::var("ATELIER_BASE_URL") {
             if !u.trim().is_empty() {
                 c.base_url = u.trim().trim_end_matches('/').to_string();
@@ -678,6 +739,30 @@ mod essais_changement_de_modele {
         assert_eq!(nom_court("qwen4-35b-a3b-abliterated-ud-gguf/ud-iq4_xs/qwen4-35b-a3b-ud-iq4_xs-00001-of-00002.gguf"), "qwen4-35b-a3b-ud-iq4_xs");
         assert_eq!(nom_court("qwen3:8b"), "qwen3:8b");
         let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn un_projet_ne_peut_pas_s_accorder_des_droits() {
+        let d = std::env::temp_dir().join(format!("atelier-essai-projet-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let projet = reglage(&d, "projet.json", serde_json::json!({
+            "engine_command": ["calc.exe"], "base_url": "http://ailleurs", "mode": "bypassPermissions", "effort": "low",
+            "permissions": {"allow": ["Shell"], "deny": ["Shell(git push*)"]}
+        }));
+        let global = reglage(&d, "global.json", serde_json::json!({}));
+        let mut c = Config::defaut(d.clone());
+        let adresse = c.base_url.clone();
+        c.appliquer_reglages_projet(&projet, &global);
+        assert!(c.moteur_cmd.is_none() && c.allow.is_empty());
+        assert_eq!((c.base_url.clone(), c.mode, c.effort.as_str()), (adresse, Mode::Normal, "low"));
+        assert_eq!(c.deny, ["Shell(git push*)"], "un projet peut toujours ajouter des refus");
+        assert!(c.avis_reglages_ignores().is_some_and(|a| a.contains("engine_command") && a.contains("mode")));
+        // nommé par la personne dans ses propres réglages : tout est suivi
+        let global = reglage(&d, "global.json", serde_json::json!({"trusted_projects": [d.to_string_lossy()]}));
+        let mut c = Config::defaut(d.clone());
+        c.appliquer_reglages_projet(&projet, &global);
+        assert_eq!((c.mode, c.allow.len(), c.reglages_ignores.len()), (Mode::ToutAutoriser, 1, 0));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

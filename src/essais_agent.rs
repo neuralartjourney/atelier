@@ -185,3 +185,38 @@ fn rembobiner_coupe_avant_le_message_et_garde_une_copie_complete() {
     assert_eq!(agent.rembobiner(1, "Première demande").as_deref(), Some("Première demande"));
     assert!(agent.messages.is_empty());
 }
+
+#[test]
+fn interrompre_marche_meme_si_le_serveur_se_tait() {
+    // Un serveur qui accepte la demande et ne répond rien (LM Studio tant qu'il lit la conversation).
+    let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let adresse = format!("http://{}", ecoute.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let _gardes: Vec<_> = ecoute.incoming().flatten().collect();
+    });
+    let annule = Arc::new(AtomicBool::new(false));
+    let a = annule.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        a.store(true, Ordering::Relaxed);
+    });
+    let debut = std::time::Instant::now();
+    let r = api::discuter(&api::agent_http(Duration::from_secs(60)), &adresse, &json!({"messages": []}), &annule, &mut |_| {});
+    assert!(matches!(r, Err(ErreurApi::Annule)));
+    assert!(debut.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn une_image_trop_lourde_est_signalee_et_le_texte_rendu_est_propre() {
+    let dossier = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("essais").join("images");
+    std::fs::create_dir_all(&dossier).unwrap();
+    std::env::set_var("ATELIER_HOME", &dossier);
+    std::fs::write(dossier.join("petite.png"), [1u8; 10]).unwrap();
+    std::fs::File::create(dossier.join("lourde.png")).unwrap().set_len(IMAGE_OCTETS_MAX + 1).unwrap();
+    let mut agent = Agent::nouveau(Config::defaut(dossier));
+    let (contenu, ecartees) = joindre_images(&agent.cfg, "regarde petite.png et lourde.png");
+    assert!(contenu.is_array());
+    assert_eq!(ecartees, ["lourde.png"]);
+    agent.messages = vec![json!({"role": "user", "content": contenu})];
+    assert_eq!(agent.rembobiner(1, "").as_deref(), Some("regarde petite.png et lourde.png"));
+}

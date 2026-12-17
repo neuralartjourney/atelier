@@ -243,6 +243,12 @@ défauts sont les bienvenus.
   `strata_config`, `language`, `screen_control`, `base_url`, `model`, `effort`, `mode`, `max_tokens`, `permissions` (`allow` et
   `deny`, par exemple `"Shell(git status*)"`), `auto_engine`, `engine_command`, `engine_cwd`, `busy_processes`,
   `shell_default_timeout_ms`, `shell_max_timeout_ms`, `shell_output_max`, `autocompact_pct`.
+- Les réglages d'un projet ne peuvent pas lui donner de droits : un dossier téléchargé pourrait en contenir. Ceux qui
+  lancent un programme, changent l'adresse du serveur, pilotent l'écran, autorisent des actions (`allow`) ou retirent
+  les demandes d'accord sont ignorés, et Atelier le dit. Pour un dossier sûr, ajoutez son chemin à `trusted_projects`
+  dans vos propres réglages.
+- Un refus (`deny`) vaut aussi pour chaque commande d'une suite (`a; b`), et un chemin accepte une étoile :
+  `"Read(*.env)"`, `"Read(C:\\secret\\*)"`. C'est un garde-fou, pas une cloison étanche.
 - Données : conversations dans `%USERPROFILE%\.atelier\sessions\`, historiques complets après un résumé dans
   `archives\`, sorties de commandes trop longues dans `sorties\`. Consignes lues au début de chaque conversation :
   `%USERPROFILE%\.atelier\ATELIER.md`, puis `ATELIER.md`, `AGENTS.md` et `CLAUDE.md` du projet.

@@ -38,6 +38,9 @@ impl Regle {
             return false;
         }
         let Some(m) = &self.motif else { return true };
+        if matches!(outil, "Read" | "Write" | "Edit") {
+            return chemin_couvert(m, cible);
+        }
         let m = m.strip_prefix("domaine:").or_else(|| m.strip_prefix("domain:")).unwrap_or(m);
         let (m, c) = (m.to_lowercase(), cible.trim().to_lowercase());
         match m.strip_suffix('*') {
@@ -48,6 +51,26 @@ impl Regle {
             None => c == m,
         }
     }
+}
+
+/// Un chemin et un motif de règle : « C:\\secret\\* » (tout ce qui est dessous), « *.env », « src/* » (où que ce soit).
+fn chemin_couvert(motif: &str, chemin: &str) -> bool {
+    let (m, c) = (motif.replace('\\', "/"), chemin.trim().replace('\\', "/"));
+    if m.to_lowercase() == c.to_lowercase() {
+        return true;
+    }
+    let absolu = m.contains(':') || m.starts_with('/') || m.starts_with("**");
+    let m = if absolu { m } else { format!("**/{m}") };
+    globset::GlobBuilder::new(&m).case_insensitive(true).build().is_ok_and(|g| g.compile_matcher().is_match(&c))
+}
+
+/// Les règles qui interdisent de lire certains fichiers : la recherche dans les fichiers (Grep) les suit aussi.
+pub fn lectures_interdites(cfg: &Config) -> Vec<Regle> {
+    cfg.deny.iter().filter_map(|r| Regle::lire(r)).filter(|r| r.outil == "Read" && r.motif.is_some()).collect()
+}
+
+pub fn lecture_interdite(regles: &[Regle], chemin: &std::path::Path) -> bool {
+    !regles.is_empty() && regles.iter().any(|r| r.couvre("Read", &chemin.to_string_lossy()))
 }
 
 #[derive(Clone, Debug)]
@@ -79,9 +102,35 @@ pub struct Permissions {
     pub session: Vec<Regle>,
 }
 
+/// Vrai si la commande contient une parenthèse hors des guillemets : PowerShell exécute ce qui est dedans
+/// (« dir (del x) » efface x). Les guillemets courbes, que PowerShell accepte aussi, comptent comme suspects.
+fn sous_commande(commande: &str) -> bool {
+    let mut ouvert: Option<char> = None;
+    for c in commande.chars() {
+        match (ouvert, c) {
+            (_, '\u{2018}'..='\u{201F}') => return true,
+            (None, '(' | ')') => return true,
+            (None, '"' | '\'') => ouvert = Some(c),
+            (Some(o), _) if o == c => ouvert = None,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Les commandes mises bout à bout dans une ligne (« a; b | c »), pour comparer chacune aux règles de refus.
+fn morceaux(commande: &str) -> Vec<String> {
+    commande
+        .split([';', '|', '&', '\n', '\r', '{', '}', '(', ')'])
+        .map(|m| m.replace(['"', '\'', '`'], "").split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|m| !m.is_empty())
+        .collect()
+}
+
 /// Une commande sans enchaînement ni redirection : on peut juger sur ses premiers mots.
 pub fn commande_simple(commande: &str) -> bool {
-    !commande.contains([';', '|', '&', '`', '>', '<', '\n', '\r', '{', '}']) && !commande.contains("$(") && !commande.contains("@(")
+    !sous_commande(commande)
+        && !commande.contains([';', '|', '&', '`', '>', '<', '\n', '\r', '{', '}']) && !commande.contains("$(") && !commande.contains("@(")
 }
 
 const LECTURES: [&str; 22] = [
@@ -101,7 +150,8 @@ pub fn commande_de_lecture(commande: &str) -> bool {
     }
     let mots: Vec<String> = commande.split_whitespace().map(str::to_lowercase).collect();
     match mots.first().map(String::as_str) {
-        Some("git") => mots.get(1).is_some_and(|m| GIT_LECTURES.contains(&m.as_str())),
+        // « git diff --output=x » écrit un fichier : ce n'est plus une lecture
+        Some("git") => mots.get(1).is_some_and(|m| GIT_LECTURES.contains(&m.as_str())) && !commande.to_lowercase().contains("--out"),
         Some(m) => LECTURES.contains(&m),
         None => false,
     }
@@ -165,7 +215,8 @@ impl Permissions {
 
     fn decider_normalement(&self, cfg: &Config, outil: &str, args: &Value) -> Verdict {
         let cible = Self::cible(cfg, outil, args);
-        if let Some(r) = self.deny.iter().find(|r| r.couvre(outil, &cible)) {
+        let parties = if outil == "Shell" { morceaux(&cible) } else { Vec::new() };
+        if let Some(r) = self.deny.iter().find(|r| r.couvre(outil, &cible) || parties.iter().any(|m| r.couvre(outil, m))) {
             return Verdict::Refuse(t!("Refusé par la règle « {regle} » des réglages.", regle = r.texte()));
         }
         match outil {
@@ -279,6 +330,35 @@ mod essais {
         assert!(!commande_de_lecture("git push"));
         assert_eq!(prefixe_commande("cargo build --release").as_deref(), Some("cargo build"));
         assert_eq!(prefixe_commande("dir | sort"), None);
+    }
+
+    #[test]
+    fn une_lecture_ne_peut_pas_cacher_une_autre_commande() {
+        // PowerShell exécute ce qui est entre parenthèses : ces « lectures » effaceraient ou écriraient un fichier
+        assert!(!commande_de_lecture("dir (Remove-Item x)"));
+        assert!(!commande_de_lecture("cat \"a\u{201C} (Remove-Item x) \u{201C}\""));
+        assert!(!commande_de_lecture("git diff --output=x"));
+        assert!(!commande_de_lecture("git log \"--output=x\""));
+        // entre guillemets, une parenthèse n'est que du texte
+        assert!(commande_de_lecture("Get-Content 'notes (1).txt'"));
+        assert!(commande_simple("git commit -m \"corrige (enfin)\""));
+    }
+
+    #[test]
+    fn un_refus_vaut_aussi_dans_une_suite_de_commandes_et_pour_un_dossier() {
+        let mut cfg = Config::defaut(std::path::PathBuf::from("C:\\projet"));
+        cfg.mode = Mode::ToutAutoriser;
+        cfg.deny = vec!["Shell(git push*)".to_string(), "Read(C:\\secret\\*)".to_string(), "Read(.env)".to_string()];
+        let p = Permissions::nouvelles(&cfg);
+        let cmd = |c: &str| p.decider(&cfg, "Shell", &serde_json::json!({"command": c}));
+        for c in ["git push", "cd x; git push --force", "cargo test && git  push", "& 'git' push", "if ($true) { git push }"] {
+            assert!(matches!(cmd(c), Verdict::Refuse(_)), "{c}");
+        }
+        assert!(matches!(cmd("git status; git pull"), Verdict::Autorise));
+        let lire = |c: &str| p.decider(&cfg, "Read", &serde_json::json!({"file_path": c}));
+        assert!(matches!(lire("C:\\Secret\\sous\\a.txt"), Verdict::Refuse(_)));
+        assert!(matches!(lire("sous/.env"), Verdict::Refuse(_)));
+        assert!(matches!(lire("notes.txt"), Verdict::Autorise));
     }
 
     #[test]

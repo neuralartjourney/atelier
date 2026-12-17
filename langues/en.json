@@ -516,5 +516,15 @@
  "\nDans Ollama, réglez la longueur du contexte à 32k au moins (dans ses réglages) : sinon il oublie le début de la conversation.": "\nIn Ollama, set the context length to at least 32k (in its settings): otherwise it forgets the start of the conversation.",
  "\nLe modèle tourne dans {programme} : Atelier ne lance ni n'arrête ce programme.": "\nThe model runs in {programme}: Atelier neither starts nor stops that program.",
  "LM Studio et Ollama": "LM Studio and Ollama",
- "Chercher les modèles de LM Studio et d'Ollama": "Find LM Studio and Ollama models"
+ "Chercher les modèles de LM Studio et d'Ollama": "Find LM Studio and Ollama models",
+ "Image non montrée au modèle : {liste}. Il en voit {n} au plus par message, de {mo} Mo chacune.": "Image not shown to the model: {liste}. It sees at most {n} per message, {mo} MB each.",
+ "Ce dossier contient des réglages d'Atelier qui lui donneraient des droits ; ils n'ont pas été suivis : {liste}. Si vous avez confiance en ce dossier, ajoutez-le à « trusted_projects » dans vos propres réglages.": "This folder contains Atelier settings that would grant it rights; they were not followed: {liste}. If you trust this folder, add it to \"trusted_projects\" in your own settings.",
+ "Ce fichier contient des caractères illisibles : le modifier ainsi les détruirait. Dites-le à la personne, ou remplacez tout le fichier avec Write si elle est d'accord.": "This file contains unreadable characters: editing it this way would destroy them. Tell the person, or replace the whole file with Write if they agree.",
+ "\n[Le fichier était en Windows-1252 ; un caractère nouveau n'y existe pas, il est maintenant en UTF-8.]": "\n[The file was in Windows-1252; a new character does not exist there, so it is now in UTF-8.]",
+ "\n[la commande est finie, mais un programme qu'elle a lancé tourne encore en arrière-plan]": "\n[the command is finished, but a program it started is still running in the background]",
+ "Atelier a rencontré une panne interne pendant cette action. La conversation est gardée : vous pouvez continuer.": "Atelier hit an internal failure during this action. The conversation is kept: you can continue.",
+ "Ce fichier avait encore changé depuis : cette version est gardée dans {copie}.": "This file had changed again since then: that version is kept in {copie}.",
+ "Le presse-papiers est occupé : refaites Ctrl+V.": "The clipboard is busy: press Ctrl+V again.",
+ "Image du presse-papiers non lue : {raison}.": "Clipboard image could not be read: {raison}.",
+ "Windows ne l'a pas donnée": "Windows did not provide it"
 }

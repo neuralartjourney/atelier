@@ -127,7 +127,7 @@ fn serveur_en_demarrage(port: &str) -> bool {
         .any(|l| l.contains("server.py") && l.contains(&format!("--port {port}")))
 }
 
-fn sans_fenetre(c: &mut Command) {
+pub fn sans_fenetre(c: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

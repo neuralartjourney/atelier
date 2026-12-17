@@ -277,6 +277,9 @@ fn repondre_et_quitter(cfg: Config, o: &Options, mut demande: String) -> i32 {
         eprintln!("{}", t!("Erreur : forme de sortie inconnue « {forme} ». Choix : text, json, stream-json.", forme = o.forme));
         return 1;
     }
+    if let Some(avis) = cfg.avis_reglages_ignores() {
+        eprintln!("{avis}");
+    }
     let debut = Instant::now();
     // Le moteur est lancé s'il ne tourne pas ; s'il tourne déjà, on s'y branche sans y toucher.
     let mut moteur_lance = None;
@@ -307,7 +310,7 @@ fn repondre_et_quitter(cfg: Config, o: &Options, mut demande: String) -> i32 {
     }
     // un serveur qui ne dit pas son modèle (LM Studio, Ollama) : le premier de sa liste
     if agent.cfg.model.is_empty() {
-        if let Some(m) = api::lister_modeles(&agent.cfg.base_url, std::time::Duration::from_millis(1500)).and_then(|l| l.into_iter().next()) {
+        if let Some(m) = api::lister_modeles(&agent.cfg.base_url, api::cle(), std::time::Duration::from_millis(1500)).and_then(|l| l.into_iter().next()) {
             agent.cfg.model = m;
         }
     }

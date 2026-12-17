@@ -94,3 +94,80 @@ fn le_delai_d_une_commande_est_borne() {
     assert!(s.erreur && s.texte.contains("délai"), "{}", s.texte);
     assert!(debut.elapsed() < Duration::from_secs(12));
 }
+
+#[test]
+fn un_fichier_modifie_garde_ses_accents_et_son_encodage() {
+    let d = dossier("encodage");
+    let cfg = Config::defaut(d.clone());
+    let mut etat = EtatOutils::default();
+    let mut modifier = |nom: &str, avant: &[u8], vieux: &str, neuf: &str| {
+        std::fs::write(d.join(nom), avant).unwrap();
+        assert!(!lire(&cfg, &mut etat, &json!({"file_path": nom})).erreur);
+        let s = ecrire_ou_modifier(&cfg, &mut etat, "Edit", &json!({"file_path": nom, "old_string": vieux, "new_string": neuf}));
+        (s, std::fs::read(d.join(nom)).unwrap())
+    };
+    // Windows-1252 : « été » reste en un octet par lettre, et une lettre nouvelle s'y range aussi
+    let (_, o) = modifier("a.txt", b"\xE9t\xE9 chaud\r\nfin\r\n", "chaud", "très chaud €");
+    assert_eq!(o, b"\xE9t\xE9 tr\xE8s chaud \x80\r\nfin\r\n");
+    // un caractère inconnu de Windows-1252 : tout passe en UTF-8, sans perte
+    let (s, o) = modifier("b.txt", b"\xE9t\xE9", "t", "→");
+    assert_eq!(String::from_utf8(o).unwrap(), "é→é");
+    assert!(s.texte.contains("UTF-8"), "{}", s.texte);
+    // la marque UTF-8 et l'UTF-16 sont gardés
+    let (_, o) = modifier("c.ps1", "\u{feff}# été".as_bytes(), "été", "hiver");
+    assert_eq!(o, "\u{feff}# hiver".as_bytes());
+    let (_, o) = modifier("d.txt", &[0xFF, 0xFE, b'a', 0, 0xE9, 0], "a", "b");
+    assert_eq!(o, [0xFF, 0xFE, b'b', 0, 0xE9, 0]);
+    // de l'UTF-8 abîmé n'est pas détruit
+    let abime = b"\xC3\xA9t\xC3\xA9 \xFF fin";
+    let (s, o) = modifier("e.txt", abime, "fin", "suite");
+    assert!(s.erreur && o == abime);
+    // fins de ligne mélangées : les autres lignes ne bougent pas
+    let (_, o) = modifier("f.txt", b"un\r\ndeux\ntrois\r\nquatre\r\n", "trois\nquatre", "3\n4");
+    assert_eq!(o, b"un\r\ndeux\n3\r\n4\r\n");
+}
+
+#[test]
+fn annuler_met_de_cote_ce_qui_a_change_depuis() {
+    let d = dossier("annuler");
+    std::env::set_var("ATELIER_HOME", d.join("donnees"));
+    let cfg = Config::defaut(d.clone());
+    let mut etat = EtatOutils::default();
+    std::fs::write(d.join("a.txt"), "avant").unwrap();
+    lire(&cfg, &mut etat, &json!({"file_path": "a.txt"}));
+    assert!(!ecrire_ou_modifier(&cfg, &mut etat, "Write", &json!({"file_path": "a.txt", "content": "modèle"})).erreur);
+    std::fs::write(d.join("a.txt"), "la personne").unwrap();
+    let (chemin, copie) = annuler_derniere(&mut etat).unwrap();
+    assert_eq!(std::fs::read_to_string(chemin).unwrap(), "avant");
+    assert_eq!(std::fs::read_to_string(copie.unwrap()).unwrap(), "la personne");
+    assert!(annuler_derniere(&mut etat).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn un_programme_laisse_en_arriere_plan_ne_bloque_pas() {
+    let d = dossier("fond");
+    let cfg = Config::defaut(d.clone());
+    let debut = Instant::now();
+    let s = lancer_commande(&cfg, "Write-Output bonjour; Start-Process -NoNewWindow ping -ArgumentList '-n','25','127.0.0.1'", None, &pas_annule());
+    assert!(s.texte.contains("bonjour") && s.texte.contains("arrière-plan"), "{}", s.texte);
+    assert!(debut.elapsed() < Duration::from_secs(15), "{:?}", debut.elapsed());
+}
+
+#[test]
+fn la_recherche_respecte_les_refus_et_le_motif_sur_un_seul_fichier() {
+    let d = dossier("refus");
+    let mut cfg = Config::defaut(d.clone());
+    std::fs::write(d.join("cle.env"), "aiguille\n").unwrap();
+    std::fs::write(d.join("a.txt"), "aiguille\n").unwrap();
+    cfg.deny = vec!["Read(*.env)".to_string()];
+    let s = chercher(&cfg, &json!({"pattern": "aiguille"}), &pas_annule());
+    assert!(s.texte.contains("a.txt") && !s.texte.contains("cle.env"), "{}", s.texte);
+    let s = chercher(&cfg, &json!({"pattern": "aiguille", "path": "a.txt", "glob": "*.txt"}), &pas_annule());
+    assert!(s.texte.contains("a.txt"), "{}", s.texte);
+}
+
+#[test]
+fn les_caracteres_d_une_page_sont_decodes_une_seule_fois() {
+    assert_eq!(html_en_texte("<p>l&#8217;&#xE9;t&#233; &amp;lt; &lt;b&gt;</p>"), "l\u{2019}été &lt; <b>");
+}

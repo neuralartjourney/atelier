@@ -424,7 +424,7 @@ fn une_sortie_trop_longue_est_gardee_dans_un_fichier() {
     let (adresse, recues) = faux_serveur(Arc::new(|numero, _| {
         if numero == 1 { appel("Shell", json!({"command": "Write-Output ('x' * 40000)"})) } else { reponse("Vu.") }
     }));
-    let (code, sortie, erreurs) = lancer(&adresse, &dossier, &["--allowed-tools", "Shell(Write-Output*)"], "Lance la commande");
+    let (code, sortie, erreurs) = lancer(&adresse, &dossier, &["--allowed-tools", "Shell"], "Lance la commande");
     assert_eq!(code, 0, "erreurs : {erreurs}");
     assert_eq!(sortie.trim(), "Vu.");
     let outil = dernier_role(&recues.lock().unwrap()[1], "tool").unwrap();

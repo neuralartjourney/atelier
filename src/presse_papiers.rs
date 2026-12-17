@@ -98,7 +98,7 @@ mod systeme {
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
             if !ouvert {
-                return Err("Le presse-papiers est occupé : refaites Ctrl+V.".to_string());
+                return Err(t!("Le presse-papiers est occupé : refaites Ctrl+V.").to_string());
             }
             let resultat = if IsClipboardFormatAvailable(CF_HDROP) != 0 {
                 Ok(fichiers())
@@ -129,14 +129,14 @@ mod systeme {
     }
 
     unsafe fn image(dossier: &Path) -> Result<PathBuf, String> {
-        let echec = |pourquoi: &str| format!("Image du presse-papiers non lue : {pourquoi}.");
+        let echec = |pourquoi: &str| t!("Image du presse-papiers non lue : {raison}.", raison = pourquoi);
         let h = GetClipboardData(CF_DIB);
         if h.is_null() {
-            return Err(echec("Windows ne l'a pas donnée"));
+            return Err(echec(t!("Windows ne l'a pas donnée")));
         }
         let p = GlobalLock(h) as *const u8;
         if p.is_null() {
-            return Err(echec("Windows ne l'a pas donnée"));
+            return Err(echec(t!("Windows ne l'a pas donnée")));
         }
         let dib = std::slice::from_raw_parts(p, GlobalSize(h)).to_vec();
         GlobalUnlock(h);

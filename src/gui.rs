@@ -67,6 +67,30 @@ pub struct Fenetre {
     dictee: crate::voix::Dictee,
     /// Le texte qui était déjà dans la zone de saisie quand la dictée a commencé.
     avant_dictee: String,
+    /// La hauteur de chaque bloc de la discussion au dernier dessin, avec ce qui peut la changer : un bloc hors de
+    /// la vue est remplacé par un vide de même hauteur, pour qu'une longue conversation reste fluide.
+    hauteurs: std::cell::RefCell<Vec<(u64, f32)>>,
+}
+
+/// Ce qui change la hauteur d'un bloc : la largeur et le contenu.
+fn empreinte(bloc: &Bloc, largeur: f32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (largeur as i32).hash(&mut h);
+    std::mem::discriminant(bloc).hash(&mut h);
+    match bloc {
+        Bloc::Personne(t) | Bloc::Texte(t) | Bloc::Info(t) | Bloc::Erreur(t) => t.hash(&mut h),
+        Bloc::Reflexion { texte, .. } => texte.len().hash(&mut h),
+        Bloc::Outil { resume, apercu, vue, .. } => {
+            (resume, apercu.is_empty()).hash(&mut h);
+            match vue {
+                Vue::Rien => 0usize.hash(&mut h),
+                Vue::Diff { lignes, .. } => (1usize, lignes.len()).hash(&mut h),
+                Vue::Taches(t) => (2usize, t.len()).hash(&mut h),
+            }
+        }
+    }
+    h.finish()
 }
 
 fn milliers(n: u64) -> String {
@@ -432,6 +456,7 @@ impl Fenetre {
             focus_voulu: true,
             dictee: crate::voix::Dictee::nouvelle(),
             avant_dictee: String::new(),
+            hauteurs: Default::default(),
         }
     }
 
@@ -775,7 +800,8 @@ impl Fenetre {
         }
     }
 
-    fn discussion(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    /// Dessine la conversation ; renvoie sa hauteur totale.
+    fn discussion(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) -> f32 {
         let dispo = ui.available_width();
         let largeur = dispo.min(LARGEUR_DISCUSSION) - 32.0;
         let marge = ((dispo - largeur) / 2.0).max(8.0);
@@ -793,13 +819,29 @@ impl Fenetre {
                             if matches!(e.bloc, Bloc::Personne(_)) {
                                 rang += 1;
                             }
-                            self.bloc(ui, i, &e.bloc, rang, actions);
+                            let cle = empreinte(&e.bloc, largeur);
+                            let connue = self.hauteurs.borrow().get(i).filter(|(c, _)| *c == cle).map(|(_, h)| *h);
+                            if let Some(h) = connue {
+                                let haut = ui.cursor().top();
+                                let vue = ui.clip_rect().expand(400.0);
+                                if haut + h < vue.top() || haut > vue.bottom() {
+                                    ui.allocate_space(egui::vec2(largeur, h));
+                                    continue;
+                                }
+                            }
+                            let h = ui.push_id(i, |ui| self.bloc(ui, i, &e.bloc, rang, actions)).response.rect.height();
+                            let mut hauteurs = self.hauteurs.borrow_mut();
+                            let n = hauteurs.len().max(i + 1);
+                            hauteurs.resize(n, (0, 0.0));
+                            hauteurs[i] = (cle, h);
                         }
                         ui.add_space(16.0);
                     }
                 });
             });
-        });
+        })
+        .content_size
+        .y
     }
 
     fn accord(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -1229,6 +1271,13 @@ impl eframe::App for Fenetre {
             self.listes_lues = self.listes_lues.filter(|_| self.app.occupe);
         }
         self.app.surveiller_moteur();
+        // un texte que l'appli rend à la personne (« revenir ici », ou un message qui n'a pas pu partir)
+        if !self.app.saisie.car.is_empty() {
+            let rendu = self.app.saisie.texte();
+            self.app.saisie.vider();
+            self.texte = if self.texte.trim().is_empty() { rendu } else { format!("{rendu}\n{}", self.texte) };
+            self.focus_voulu = true;
+        }
         if self.app.note.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(3)) {
             self.app.note = None;
         }
@@ -1361,4 +1410,48 @@ pub fn ouvrir(mut app: App, image: Option<PathBuf>) -> i32 {
         return 1;
     }
     0
+}
+
+#[cfg(test)]
+mod essais {
+    use super::*;
+
+    /// Une longue conversation, dessinée sans fenêtre : les blocs hors de la vue sont remplacés par un vide de même
+    /// hauteur, la conversation ne doit donc pas changer de taille, et le dessin doit devenir plus rapide.
+    #[test]
+    fn une_longue_conversation_garde_sa_hauteur_et_se_dessine_plus_vite() {
+        let ctx = egui::Context::default();
+        polices(&ctx);
+        style(&ctx);
+        let mut app = App::nouvelle(crate::config::Config::defaut(PathBuf::from(".")));
+        for i in 0..300 {
+            app.ajouter(Bloc::Personne(format!("Demande {i}")));
+            app.ajouter(Bloc::Texte(format!("## Titre {i}\n\nUn **long** texte avec du `code`. {}\n\n- un\n- deux\n\n```\nlet x = {i};\n```", "mot ".repeat(80))));
+            app.ajouter(Bloc::Outil { id: i.to_string(), resume: "Lire(a.txt)".into(), etat: EtatOutil::Ok, apercu: "3 lignes".into(), vue: Vue::Rien });
+        }
+        let fenetre = Fenetre {
+            app, texte: String::new(), image: None, dessins: 0, image_demandee: false, erreur_image: Default::default(), conversations: Vec::new(),
+            dossiers: Vec::new(), listes_lues: None, choix_menu: 0, focus_voulu: false, dictee: crate::voix::Dictee::nouvelle(),
+            avant_dictee: String::new(), hauteurs: Default::default(),
+        };
+        let dessiner = || {
+            let entree = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0))), ..Default::default() };
+            let (mut hauteur, debut) = (0.0, Instant::now());
+            let _ = ctx.run(entree, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| hauteur = fenetre.discussion(ui, &mut Vec::new()));
+            });
+            (hauteur, debut.elapsed())
+        };
+        dessiner(); // les polices se mettent en place
+        fenetre.hauteurs.borrow_mut().clear();
+        dessiner();
+        fenetre.hauteurs.borrow_mut().clear();
+        let (entiere, lent) = dessiner();
+        dessiner();
+        let (reduite, rapide) = dessiner();
+        println!("hauteur {entiere} puis {reduite} ; {lent:?} puis {rapide:?}");
+        assert!(entiere > 10_000.0);
+        assert!((entiere - reduite).abs() < 2.0, "{entiere} puis {reduite}");
+        assert!(rapide < lent, "{lent:?} puis {rapide:?}");
+    }
 }

@@ -241,13 +241,23 @@ pub fn consignes(cfg: &Config, memoire: &[PathBuf]) -> String {
 
 /// Le contenu d'un message de la personne : son texte, plus les images dont elle a écrit le chemin.
 pub fn contenu_utilisateur(cfg: &Config, texte: &str) -> Value {
+    joindre_images(cfg, texte).0
+}
+
+/// Comme `contenu_utilisateur`, avec la liste des images laissées de côté (trop lourdes ou trop nombreuses).
+fn joindre_images(cfg: &Config, texte: &str) -> (Value, Vec<String>) {
     let re = regex::Regex::new(r#"(?i)"([^"\r\n]+\.(?:png|jpe?g|gif|bmp|webp))"|(\S+\.(?:png|jpe?g|gif|bmp|webp))"#).unwrap();
     let mut images = Vec::new();
+    let mut ecartees = Vec::new();
     for c in re.captures_iter(texte) {
         let brut = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str()).unwrap_or("");
         let chemin = tools::resoudre(cfg, brut);
         let Ok(meta) = std::fs::metadata(&chemin) else { continue };
-        if !meta.is_file() || meta.len() > IMAGE_OCTETS_MAX || images.len() >= IMAGES_MAX {
+        if !meta.is_file() {
+            continue;
+        }
+        if meta.len() > IMAGE_OCTETS_MAX || images.len() >= IMAGES_MAX {
+            ecartees.push(chemin.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
             continue;
         }
         let Ok(octets) = std::fs::read(&chemin) else { continue };
@@ -262,11 +272,11 @@ pub fn contenu_utilisateur(cfg: &Config, texte: &str) -> Value {
         images.push(json!({"type": "image_url", "image_url": {"url": format!("data:image/{genre};base64,{code}")}}));
     }
     if images.is_empty() {
-        return json!(texte);
+        return (json!(texte), ecartees);
     }
     let mut parties = vec![json!({"type": "text", "text": texte})];
     parties.extend(images);
-    Value::Array(parties)
+    (Value::Array(parties), ecartees)
 }
 
 fn raccourcir_pour_resume(messages: &[Value]) -> Vec<Value> {
@@ -368,6 +378,11 @@ impl Agent {
             let copie = self.session.fichier.with_file_name(format!("{}-avant-rembobinage-{}.jsonl", self.session.id, session::horodatage()));
             Session::reprise(&copie, &self.cfg.cwd).sauver(&self.messages);
         }
+        // le texte rendu à la personne est celui qu'elle a écrit, sans la marque « [image] » ajoutée pour l'affichage
+        let rendu = match &self.messages[choisi.0]["content"] {
+            Value::Array(parties) => parties.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"),
+            _ => choisi.1.clone(),
+        };
         self.messages.truncate(choisi.0);
         self.dernier_usage = None;
         if self.messages.is_empty() {
@@ -376,7 +391,7 @@ impl Agent {
         } else {
             self.session.sauver(&self.messages);
         }
-        Some(choisi.1)
+        Some(rendu)
     }
 
     pub fn reprendre(&mut self, fichier: &Path) -> bool {
@@ -430,7 +445,15 @@ impl Agent {
     pub fn tour(&mut self, texte: &str, f: &mut dyn Facade) -> Result<String, String> {
         self.annule.store(false, Ordering::Relaxed);
         self.coupe.store(false, Ordering::Relaxed);
-        let contenu = contenu_utilisateur(&self.cfg, texte);
+        let (contenu, ecartees) = joindre_images(&self.cfg, texte);
+        if !ecartees.is_empty() {
+            f.emettre(Ev::Info(t!(
+                "Image non montrée au modèle : {liste}. Il en voit {n} au plus par message, de {mo} Mo chacune.",
+                n = IMAGES_MAX,
+                mo = IMAGE_OCTETS_MAX / 1_000_000,
+                liste = ecartees.join(", ")
+            )));
+        }
         let mut messages = std::mem::take(&mut self.messages);
         let avant = messages.len();
         messages.push(json!({"role": "user", "content": contenu}));
@@ -519,6 +542,8 @@ impl Agent {
                 }
                 Err(e) => return Err(e.message()),
             };
+            // le résumé a fait de la place : si la mémoire se remplit encore plus tard, on pourra résumer de nouveau
+            reessai_contexte = false;
             if principal {
                 // une demande de coupe arrivée trop tard (la réponse était finie) : le message est lu à l'étape suivante
                 self.coupe.store(false, Ordering::Relaxed);
@@ -615,6 +640,10 @@ impl Agent {
             if principal && !refuse {
                 // Entre deux étapes : ce que la personne a écrit pendant le travail entre dans la conversation.
                 self.glisser(messages);
+            }
+            if principal {
+                // Chaque étape est gardée sur le disque : une coupure au milieu d'un long travail ne perd que l'étape en cours.
+                self.session.sauver(messages);
             }
             if refuse {
                 return Ok(String::new());

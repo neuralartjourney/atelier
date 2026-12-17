@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 // Les limites chiffrées (les mêmes que dans le mode d'emploi).
@@ -77,6 +77,8 @@ impl Sortie {
 pub struct Sauvegarde {
     pub chemin: PathBuf,
     pub ancien: Option<Vec<u8>>,
+    /// Ce qui a été écrit : si le fichier a encore changé depuis, sa version du moment est mise de côté avant d'annuler.
+    pub ecrit: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -284,21 +286,84 @@ fn est_image(chemin: &Path) -> bool {
     )
 }
 
-/// Décode un fichier texte (UTF-8, ou UTF-16 avec marque d'ordre). None pour un fichier binaire.
-pub fn decoder(octets: &[u8]) -> Option<String> {
+/// Comment les lettres d'un fichier sont rangées. Un fichier modifié est réécrit comme il était : sinon les accents
+/// d'un fichier ancien (Windows-1252) seraient perdus, et un script PowerShell sans sa marque les lirait de travers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Encodage {
+    Utf8,
+    Utf8Marque,
+    Utf16Petit,
+    Utf16Gros,
+    Windows1252,
+    /// De l'UTF-8 abîmé par endroits : lisible, mais le réécrire détruirait les passages illisibles.
+    Abime,
+}
+
+/// Les 32 caractères de Windows-1252 entre 0x80 et 0x9F (les cinq places vides gardent leur propre numéro).
+const HAUT_1252: [char; 32] = [
+    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8D}', 'Ž', '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}',
+    '\u{201C}', '\u{201D}', '•', '–', '\u{2014}', '˜', '™', 'š', '›', 'œ', '\u{9D}', 'ž', 'Ÿ',
+];
+
+/// Le texte d'un fichier et la façon dont il est rangé. None pour un fichier binaire.
+pub fn decoder_avec(octets: &[u8]) -> Option<(String, Encodage)> {
     if octets.len() >= 2 && (octets[..2] == [0xFF, 0xFE] || octets[..2] == [0xFE, 0xFF]) {
         let petit = octets[0] == 0xFF;
         let unites: Vec<u16> = octets[2..]
             .chunks_exact(2)
             .map(|p| if petit { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) })
             .collect();
-        return Some(String::from_utf16_lossy(&unites));
+        return Some(match String::from_utf16(&unites) {
+            Ok(s) if octets.len() % 2 == 0 => (s, if petit { Encodage::Utf16Petit } else { Encodage::Utf16Gros }),
+            _ => (String::from_utf16_lossy(&unites), Encodage::Abime),
+        });
     }
     if octets.iter().take(8000).any(|&b| b == 0) {
         return None;
     }
-    let s = String::from_utf8_lossy(octets);
-    Some(s.trim_start_matches('\u{feff}').to_string())
+    let (corps, marque) = match octets.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        Some(c) => (c, true),
+        None => (octets, false),
+    };
+    if let Ok(s) = std::str::from_utf8(corps) {
+        return Some((s.to_string(), if marque { Encodage::Utf8Marque } else { Encodage::Utf8 }));
+    }
+    let (mut justes, mut faux) = (0usize, 0usize);
+    for m in corps.utf8_chunks() {
+        justes += m.valid().chars().filter(|c| !c.is_ascii()).count();
+        faux += usize::from(!m.invalid().is_empty());
+    }
+    if marque || justes > faux {
+        return Some((String::from_utf8_lossy(corps).to_string(), Encodage::Abime));
+    }
+    let texte = corps.iter().map(|&o| if (0x80..0xA0).contains(&o) { HAUT_1252[o as usize - 0x80] } else { o as char }).collect();
+    Some((texte, Encodage::Windows1252))
+}
+
+/// Le texte d'un fichier. None pour un fichier binaire.
+pub fn decoder(octets: &[u8]) -> Option<String> {
+    decoder_avec(octets).map(|(t, _)| t)
+}
+
+/// Le texte rangé comme l'était le fichier. Un caractère que Windows-1252 ne connaît pas fait passer tout le
+/// fichier en UTF-8 (rien n'est perdu) ; le second résultat le signale.
+fn encoder(texte: &str, encodage: Encodage) -> (Vec<u8>, bool) {
+    match encodage {
+        Encodage::Utf8 | Encodage::Abime => (texte.as_bytes().to_vec(), false),
+        Encodage::Utf8Marque => ([&[0xEF, 0xBB, 0xBF], texte.as_bytes()].concat(), false),
+        Encodage::Utf16Petit => ([0xFF, 0xFE].into_iter().chain(texte.encode_utf16().flat_map(u16::to_le_bytes)).collect(), false),
+        Encodage::Utf16Gros => ([0xFE, 0xFF].into_iter().chain(texte.encode_utf16().flat_map(u16::to_be_bytes)).collect(), false),
+        Encodage::Windows1252 => {
+            let un = |c: char| match c as u32 {
+                n @ (0..=0x7F | 0xA0..=0xFF) => Some(n as u8),
+                _ => HAUT_1252.iter().position(|&h| h == c).map(|i| 0x80 + i as u8),
+            };
+            match texte.chars().map(un).collect::<Option<Vec<u8>>>() {
+                Some(octets) => (octets, false),
+                None => (texte.as_bytes().to_vec(), true),
+            }
+        }
+    }
 }
 
 fn date_modif(chemin: &Path) -> Option<SystemTime> {
@@ -431,12 +496,12 @@ fn verifier_lu(etat: &EtatOutils, chemin: &Path) -> Result<(), String> {
     }
 }
 
-fn enregistrer(etat: &mut EtatOutils, chemin: &Path, ancien: Option<Vec<u8>>, contenu: &str) -> Result<(), String> {
+fn enregistrer(etat: &mut EtatOutils, chemin: &Path, ancien: Option<Vec<u8>>, contenu: Vec<u8>) -> Result<(), String> {
     if let Some(parent) = chemin.parent() {
         std::fs::create_dir_all(parent).map_err(|e| tm!("Création du dossier impossible : {e}", e = e))?;
     }
-    std::fs::write(chemin, contenu.as_bytes()).map_err(|e| tm!("Écriture impossible : {e}", e = e))?;
-    etat.sauvegardes.push(Sauvegarde { chemin: chemin.to_path_buf(), ancien });
+    std::fs::write(chemin, &contenu).map_err(|e| tm!("Écriture impossible : {e}", e = e))?;
+    etat.sauvegardes.push(Sauvegarde { chemin: chemin.to_path_buf(), ancien, ecrit: contenu });
     etat.lus.insert(cle(chemin), date_modif(chemin));
     Ok(())
 }
@@ -450,7 +515,11 @@ pub fn simuler(cfg: &Config, etat: &EtatOutils, nom: &str, args: &Value) -> Resu
     }
     let existant = if chemin.exists() {
         let octets = std::fs::read(&chemin).map_err(|e| tm!("Lecture impossible : {e}", e = e))?;
-        Some(decoder(&octets).ok_or(tm!("Ce fichier n'est pas du texte (fichier binaire)."))?)
+        let (texte, encodage) = decoder_avec(&octets).ok_or(tm!("Ce fichier n'est pas du texte (fichier binaire)."))?;
+        if encodage == Encodage::Abime && nom == "Edit" {
+            return Err(tm!("Ce fichier contient des caractères illisibles : le modifier ainsi les détruirait. Dites-le à la personne, ou remplacez tout le fichier avec Write si elle est d'accord.").to_string());
+        }
+        Some(texte)
     } else {
         None
     };
@@ -481,11 +550,18 @@ pub fn simuler(cfg: &Config, etat: &EtatOutils, nom: &str, args: &Value) -> Resu
     if vieux.is_empty() {
         return Err(tm!("old_string est vide. Pour remplacer tout le fichier, utilisez Write.").to_string());
     }
-    let crlf = ancien.contains("\r\n");
+    // Fins de ligne mélangées : le fichier est pris tel quel, pour ne pas toucher aux lignes qu'on ne modifie pas.
+    let crlf = ancien.contains("\r\n") && ancien.matches('\n').count() == ancien.matches("\r\n").count();
+    let melange = !crlf && ancien.contains("\r\n");
     let base = if crlf { ancien.replace("\r\n", "\n") } else { ancien.clone() };
     let mut cherche = vieux.replace("\r\n", "\n");
-    let remplace = neuf.replace("\r\n", "\n");
+    let mut remplace = neuf.replace("\r\n", "\n");
     let mut nombre = base.matches(&cherche).count();
+    if nombre == 0 && melange && base.contains(&cherche.replace('\n', "\r\n")) {
+        cherche = cherche.replace('\n', "\r\n");
+        remplace = remplace.replace('\n', "\r\n");
+        nombre = base.matches(&cherche).count();
+    }
     if nombre == 0 {
         // Le modèle recopie parfois les numéros de ligne de Read : on les retire et on réessaie.
         let re = regex::Regex::new(r"(?m)^ *\d+\t").unwrap();
@@ -520,30 +596,71 @@ fn ecrire_ou_modifier(cfg: &Config, etat: &mut EtatOutils, nom: &str, args: &Val
     };
     let vue = faire_diff(ancien.as_deref().unwrap_or(""), &nouveau);
     let brut = if ancien.is_some() { std::fs::read(&chemin).ok() } else { None };
-    if let Err(e) = enregistrer(etat, &chemin, brut, &nouveau) {
+    let encodage = brut.as_deref().and_then(decoder_avec).map_or(Encodage::Utf8, |(_, e)| e);
+    let (octets, converti) = encoder(&nouveau, encodage);
+    if let Err(e) = enregistrer(etat, &chemin, brut, octets) {
         return Sortie::echec(e);
     }
     // Le chemin est remplacé en dernier : il peut contenir n'importe quels caractères.
     let diff = resume_diff(&vue);
-    let (texte, apercu) = if ancien.is_none() {
+    let (mut texte, apercu) = if ancien.is_none() {
         (tm!("Fichier créé : {chemin} ({diff})", diff = diff, chemin = chemin.display()), tm!("créé, {diff}", diff = diff))
     } else if nom == "Write" {
         (tm!("Fichier remplacé : {chemin} ({diff})", diff = diff, chemin = chemin.display()), tm!("remplacé, {diff}", diff = diff))
     } else {
         (tm!("Fichier modifié : {chemin} ({diff})", diff = diff, chemin = chemin.display()), tm!("modifié, {diff}", diff = diff))
     };
+    if converti {
+        texte.push_str(tm!("\n[Le fichier était en Windows-1252 ; un caractère nouveau n'y existe pas, il est maintenant en UTF-8.]"));
+    }
     Sortie { texte, erreur: false, apercu, vue }
 }
 
-/// Défait la dernière écriture de la session. Renvoie le chemin remis en état.
-pub fn annuler_derniere(etat: &mut EtatOutils) -> Result<PathBuf, String> {
+/// Défait la dernière écriture de la session. Renvoie le chemin remis en état et, si le fichier avait encore changé
+/// depuis (par la personne ou une commande), la copie où cette version a été mise de côté.
+pub fn annuler_derniere(etat: &mut EtatOutils) -> Result<(PathBuf, Option<PathBuf>), String> {
     let s = etat.sauvegardes.pop().ok_or(tm!("Aucune modification à annuler dans cette session."))?;
-    match &s.ancien {
-        Some(octets) => std::fs::write(&s.chemin, octets).map_err(|e| tm!("Remise en état impossible : {e}", e = e))?,
-        None => std::fs::remove_file(&s.chemin).map_err(|e| tm!("Suppression impossible : {e}", e = e))?,
+    let resultat = remettre(&s);
+    match resultat {
+        Ok(copie) => {
+            // le modèle ne connaît plus le contenu du fichier : il devra le relire avant d'y toucher
+            etat.lus.remove(&cle(&s.chemin));
+            Ok((s.chemin, copie))
+        }
+        Err(e) => {
+            etat.sauvegardes.push(s);
+            Err(e)
+        }
     }
-    etat.lus.insert(cle(&s.chemin), date_modif(&s.chemin));
-    Ok(s.chemin)
+}
+
+fn remettre(s: &Sauvegarde) -> Result<Option<PathBuf>, String> {
+    let echec = |e: std::io::Error| tm!("Remise en état impossible : {e}", e = e);
+    let actuel = match std::fs::read(&s.chemin) {
+        Ok(o) => Some(o),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(echec(e)),
+    };
+    let mut copie = None;
+    if let Some(o) = actuel.as_ref().filter(|o| **o != s.ecrit) {
+        let dossier = crate::config::dossier_appli().join("corbeille").join("annulations");
+        std::fs::create_dir_all(&dossier).map_err(echec)?;
+        let nom = s.chemin.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let mut cible = dossier.join(format!("{}-{nom}", crate::session::horodatage()));
+        let mut n = 1;
+        while cible.exists() {
+            n += 1;
+            cible = dossier.join(format!("{}-{n}-{nom}", crate::session::horodatage()));
+        }
+        std::fs::write(&cible, o).map_err(echec)?;
+        copie = Some(cible);
+    }
+    match &s.ancien {
+        Some(octets) => std::fs::write(&s.chemin, octets).map_err(echec)?,
+        None if actuel.is_some() => std::fs::remove_file(&s.chemin).map_err(|e| tm!("Suppression impossible : {e}", e = e))?,
+        None => {}
+    }
+    Ok(copie)
 }
 
 // ------------------------------------------------------------------------------------------ recherche
@@ -636,6 +753,7 @@ fn chercher(cfg: &Config, args: &Value, annule: &Arc<AtomicBool>) -> Sortie {
     let mut resultats: Vec<String> = Vec::new();
     let mut nb_fichiers = 0usize;
     let mut coupe = false;
+    let interdites = crate::permissions::lectures_interdites(cfg);
     'fichiers: for entree in parcourir(&base).flatten() {
         if annule.load(Ordering::Relaxed) {
             return Sortie::echec(tm!("Interrompu."));
@@ -645,10 +763,14 @@ fn chercher(cfg: &Config, args: &Value, annule: &Arc<AtomicBool>) -> Sortie {
         }
         let chemin = entree.path();
         if let Some(f) = &filtre {
-            let rel = chemin.strip_prefix(&base).unwrap_or(chemin);
+            // quand « path » est un fichier, c'est son nom que le motif juge
+            let rel = chemin.strip_prefix(&base).ok().filter(|r| !r.as_os_str().is_empty()).or_else(|| chemin.file_name().map(Path::new)).unwrap_or(chemin);
             if !f.is_match(rel.to_string_lossy().replace('\\', "/")) {
                 continue;
             }
+        }
+        if crate::permissions::lecture_interdite(&interdites, chemin) {
+            continue;
         }
         if entree.metadata().map(|m| m.len() > 5_000_000).unwrap_or(true) {
             continue;
@@ -744,31 +866,50 @@ fn programme_shell() -> (&'static str, Vec<&'static str>) {
 
 fn tuer(pid: u32, enfant: &mut std::process::Child) {
     if cfg!(windows) {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let mut c = Command::new("taskkill");
+        c.args(["/PID", &pid.to_string(), "/T", "/F"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        crate::moteur::sans_fenetre(&mut c);
+        let _ = c.status();
     }
     let _ = enfant.kill();
     let _ = enfant.wait();
 }
 
-fn lire_tube<R: Read + Send + 'static>(mut tube: R) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut tout = Vec::new();
+/// Ce qu'une commande écrit, lu dans un fil à part.
+struct Tube {
+    recu: Arc<Mutex<Vec<u8>>>,
+    fil: std::thread::JoinHandle<()>,
+}
+
+fn lire_tube<R: Read + Send + 'static>(mut tube: R) -> Tube {
+    let recu = Arc::new(Mutex::new(Vec::new()));
+    let r = recu.clone();
+    let fil = std::thread::spawn(move || {
         let mut bloc = [0u8; 8192];
         while let Ok(n) = tube.read(&mut bloc) {
             if n == 0 {
                 break;
             }
+            let mut tout = r.lock().unwrap();
             if tout.len() < 4_000_000 {
                 tout.extend_from_slice(&bloc[..n]);
             }
         }
-        tout
-    })
+    });
+    Tube { recu, fil }
+}
+
+impl Tube {
+    /// Ce qui a été écrit. Un programme laissé en arrière-plan par la commande (un serveur...) garde le tube ouvert
+    /// tant qu'il vit : on ne l'attend que jusqu'à `limite`. Le second résultat dit si le tube s'est fermé.
+    fn prendre(self, limite: Instant) -> (String, bool) {
+        while !self.fil.is_finished() && Instant::now() < limite {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let fini = self.fil.is_finished();
+        let texte = String::from_utf8_lossy(&self.recu.lock().unwrap()).to_string();
+        (texte, fini)
+    }
 }
 
 /// Garde la sortie complète d'une commande dans un fichier et renvoie son chemin.
@@ -835,8 +976,9 @@ pub fn lancer_commande(cfg: &Config, commande: &str, delai_demande: Option<u64>,
         }
         std::thread::sleep(Duration::from_millis(40));
     };
-    let so = String::from_utf8_lossy(&sortie.join().unwrap_or_default()).to_string();
-    let se = String::from_utf8_lossy(&erreurs.join().unwrap_or_default()).to_string();
+    let duree = debut.elapsed();
+    let limite = Instant::now() + Duration::from_millis(1500);
+    let ((so, fini_s), (se, fini_e)) = (sortie.prendre(limite), erreurs.prendre(limite));
     let mut texte = so.trim_end().to_string();
     if !se.trim().is_empty() {
         if !texte.is_empty() {
@@ -867,6 +1009,9 @@ pub fn lancer_commande(cfg: &Config, commande: &str, delai_demande: Option<u64>,
         texte = tm!("(aucune sortie)").to_string();
     }
     texte.push_str(&note);
+    if note.is_empty() && !(fini_s && fini_e) {
+        texte.push_str(tm!("\n[la commande est finie, mais un programme qu'elle a lancé tourne encore en arrière-plan]"));
+    }
     let echec = !note.is_empty() || code.is_some_and(|c| c != 0);
     if let Some(c) = code.filter(|&c| c != 0) {
         texte.push_str(&tm!("\n[code de sortie : {c}]", c = c));
@@ -881,7 +1026,7 @@ pub fn lancer_commande(cfg: &Config, commande: &str, delai_demande: Option<u64>,
             tm!("échec (code {c}), {nb} ligne", c = c, nb = nb)
         }
     } else {
-        let duree = format!("{:.1}", debut.elapsed().as_secs_f32());
+        let duree = format!("{:.1}", duree.as_secs_f32());
         if nb > 1 {
             tm!("{nb} lignes en {duree} s", nb = nb, duree = duree)
         } else {
@@ -903,12 +1048,17 @@ pub fn html_en_texte(html: &str) -> String {
     let t = balises.replace_all(&t, "");
     let t = t
         .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
-        .replace("&#39;", "'")
         .replace("&apos;", "'");
+    // les caractères donnés par leur numéro (« &#233; », « &#xE9; »), puis « & » en dernier pour ne rien décoder deux fois
+    let numeros = regex::Regex::new(r"&#(?:[xX]([0-9a-fA-F]{1,6})|([0-9]{1,7}));").unwrap();
+    let t = numeros.replace_all(&t, |c: &regex::Captures| {
+        let n = c.get(1).map(|h| u32::from_str_radix(h.as_str(), 16)).or_else(|| c.get(2).map(|d| d.as_str().parse()));
+        n.and_then(Result::ok).and_then(char::from_u32).map(String::from).unwrap_or_else(|| c[0].to_string())
+    });
+    let t = t.replace("&amp;", "&");
     let mut lignes: Vec<String> = Vec::new();
     for l in t.lines() {
         let l = l.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -939,7 +1089,7 @@ fn page_web(http: &ureq::Agent, args: &Value) -> Sortie {
     if let Err(e) = rep.into_reader().take(PAGE_WEB_OCTETS_MAX).read_to_end(&mut octets) {
         return Sortie::echec(tm!("Téléchargement interrompu : {e}", e = e));
     }
-    let brut = String::from_utf8_lossy(&octets).to_string();
+    let brut = decoder(&octets).unwrap_or_else(|| String::from_utf8_lossy(&octets).to_string());
     let texte = if genre.contains("html") || brut.trim_start().starts_with('<') { html_en_texte(&brut) } else { brut };
     let n = texte.chars().count();
     Sortie::ok(tronquer_milieu(&texte, SORTIE_MAX), tm!("{n} caractères", n = n))
