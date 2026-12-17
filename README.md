@@ -215,9 +215,8 @@ and more briefly Strata 0.2.32 with Swift Qwen4, LM Studio and `llama-server`. B
 - Access key: if the Strata server asks for one (it answers 401), Atelier sends it as `Authorization: Bearer`. It
   takes, in this order, the `api_key` setting of Atelier, the `STRATA_API_KEY` variable, then `api_key` (or the
   first of `api_keys`) in the Strata settings file. `"api_key": "none"` in Atelier's settings means no key.
-- Checkpoints: after 12 steps with tools in one request, the assistant stops, says what is done and what remains,
-  and asks whether to continue, so a long task can be steered. `"checkin_rounds": N` in `settings.json` changes the
-  number (0: never). You can also type while it works: your message is read between two steps, or at once with
+- Uninterrupted work: the assistant completes the request without asking whether to continue. To make it stop and
+  take stock every N steps with tools, set `"checkin_rounds": N` in `settings.json` (0, the default: never). You can also type while it works: your message is read between two steps, or at once with
   "⚡ Now" (Ctrl+Enter), which cuts the current thinking and resumes with your message, keeping the work done.
 - Pasting: Ctrl+V of a screenshot (or of files copied in Explorer) attaches it to the message, like dropping a file;
   pasted pictures are kept in `%USERPROFILE%\.atelier\collages\`.

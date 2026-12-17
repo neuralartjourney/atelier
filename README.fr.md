@@ -228,9 +228,9 @@ défauts sont les bienvenus.
 - Clé d'accès : si le serveur de Strata en demande une (il répond 401), Atelier l'envoie en `Authorization: Bearer`.
   Il la prend, dans l'ordre, dans le réglage `api_key` d'Atelier, la variable `STRATA_API_KEY`, puis `api_key` (ou la
   première de `api_keys`) du réglage de Strata. `"api_key": "none"` dans les réglages d'Atelier veut dire : pas de clé.
-- Points d'étape : après 12 étapes avec des outils dans une même demande, l'assistant s'arrête, dit ce qui est fait
-  et ce qui reste, et demande s'il continue : un long travail peut ainsi être orienté. `"checkin_rounds": N` dans
-  `settings.json` change ce nombre (0 : jamais). Vous pouvez aussi écrire pendant qu'il travaille : votre message est
+- Travail sans arrêt : l'assistant va au bout de la demande sans demander s'il continue. Pour qu'il s'arrête et fasse
+  le point toutes les N étapes avec des outils, mettez `"checkin_rounds": N` dans `settings.json` (0, par défaut :
+  jamais). Vous pouvez aussi écrire pendant qu'il travaille : votre message est
   lu entre deux étapes, ou tout de suite avec « ⚡ Maintenant » (Ctrl+Entrée), qui coupe la réflexion en cours et
   reprend avec votre message, sans perdre le travail fait.
 - Coller : Ctrl+V d'une capture d'écran (ou de fichiers copiés dans l'Explorateur) la joint au message, comme un

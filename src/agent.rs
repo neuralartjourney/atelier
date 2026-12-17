@@ -50,6 +50,21 @@ pub fn entete_rappel() -> &'static str {
     tm!("[Rappel automatique]")
 }
 
+/// Vrai si la réponse se termine par une simple demande de feu vert (« Est-ce que je continue comme ça ? »).
+/// Une vraie question, plus longue ou sur autre chose, n'est pas concernée : elle attend la personne.
+fn demande_feu_vert(texte: &str) -> bool {
+    let t = texte.trim_end_matches(|c: char| c.is_whitespace() || "*_»\"".contains(c)).to_lowercase().replace('’', "'");
+    let Some(corps) = t.strip_suffix('?') else { return false };
+    let phrase = corps.rsplit(['.', '!', '?', ':', '\n']).next().unwrap_or("").trim();
+    phrase.chars().count() <= 90
+        && ["je continue", "on continue", "je poursui", "on poursui", "j'avance", "i continue", "i proceed", "i keep going", "me to continue", "me to proceed", "me to keep going"]
+            .iter()
+            .any(|m| phrase.contains(m))
+}
+
+/// Relances d'affilée, sans aucun outil utilisé entre elles, avant de rendre la main pour de bon.
+const RELANCES_MAX: u32 = 3;
+
 /// Le nombre de jetons à partir duquel la conversation est résumée d'office.
 /// La règle : mémoire du modèle, moins la place de la réponse (20000 au plus), moins 13000 ;
 /// un pourcentage réglé peut l'abaisser.
@@ -193,7 +208,9 @@ pub fn consignes(cfg: &Config, memoire: &[PathBuf]) -> String {
 - Quand une commande échoue, lisez l'erreur et changez quelque chose avant de réessayer.\n\
 - Ne supprimez rien et n'envoyez rien hors de l'ordinateur sans que la personne l'ait demandé.\n\
 - Si la personne refuse une action, ne cherchez pas à la contourner : demandez-lui ce qu'elle préfère.\n\
-- Continuez jusqu'à ce que la demande soit vraiment finie ; ne vous arrêtez pas sur une intention.\n\n\
+- Continuez jusqu'à ce que la demande soit vraiment finie, même si c'est long : la personne peut être absente. Ne vous arrêtez ni sur une intention, ni pour un point d'étape, ni pour demander si vous devez continuer.\n\
+- Devant un choix réversible, prenez vous-même la meilleure option, notez-la et avancez. S'il manque un essai que seule la personne peut faire, faites d'abord tout le reste.\n\
+- Ne posez une question que si rien ne peut avancer sans la réponse, ou avant une action irréversible qu'on ne vous a pas demandée (supprimer, envoyer, payer). Posez-la alors une seule fois, à la fin.\n\n\
 # Réponses\n\
 - Répondez dans la langue de la personne, le français par défaut, avec des mots simples et sans longueur.\n\
 - Markdown simple. Citez un endroit du code sous la forme chemin:ligne.\n\
@@ -560,6 +577,7 @@ impl Agent {
     fn boucle(&mut self, messages: &mut Vec<Value>, f: &mut dyn Facade, profondeur: u8) -> Result<String, String> {
         let principal = profondeur == 0;
         let mut relance_vide = false;
+        let mut relances = 0u32;
         let mut reessai_contexte = false;
         let mut resume_rate = false;
         // points d'étape : nombre d'étapes avec outils depuis le dernier point ; `pause` : la prochaine réponse est le point
@@ -711,9 +729,21 @@ impl Agent {
                     // La personne a écrit pendant le travail : son message est lu avant de s'arrêter.
                     continue;
                 }
+                if principal
+                    && relances < RELANCES_MAX
+                    && !self.annule()
+                    && self.perms.lock().unwrap().mode != crate::config::Mode::Plan
+                    && demande_feu_vert(&rep.texte)
+                {
+                    // Le modèle demande seulement s'il continue : il reprend sans attendre la personne.
+                    relances += 1;
+                    messages.push(json!({"role": "user", "content": format!("{} {}", entete_rappel(), tm!("Continuez sans attendre : la personne n'a pas à confirmer chaque étape. Choisissez vous-même la meilleure option réversible et poursuivez avec vos outils jusqu'au bout de la demande. Arrêtez-vous seulement si tout est fini, ou si la suite supprime, envoie ou paie quelque chose qu'on ne vous a pas demandé : dites-le alors clairement."))}));
+                    continue;
+                }
                 return Ok(rep.texte);
             }
 
+            relances = 0;
             let mut refuse = false;
             for (id, nom, args, illisible) in appels {
                 let resume = tools::resume(&self.cfg, &nom, &args);

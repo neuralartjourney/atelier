@@ -375,3 +375,14 @@ fn un_resultat_enorme_est_garde_raccourci() {
     faire_tenir(&mut m[1..], 10_000);
     assert!(taille(&m[2]) < 10_200);
 }
+
+#[test]
+fn seule_une_demande_de_feu_vert_relance_le_travail() {
+    for oui in ["Fini pour le radar.\n\nEst-ce que je continue comme ça ?", "C'est fait. **Je continue ?**", "Done. Should I proceed?", "Voulez-vous que je poursuive ?"] {
+        assert!(demande_feu_vert(oui), "{oui}");
+    }
+    for non in ["Tout est fini.", "Quel fichier voulez-vous garder ?", "Je continue demain.", "Je supprime le dossier ?", "Est-ce que je continue ? Non : tout est fini.", ""] {
+        assert!(!demande_feu_vert(non), "{non}");
+    }
+    assert_eq!(Config::defaut(std::path::PathBuf::from(".")).point_etape, 0);
+}

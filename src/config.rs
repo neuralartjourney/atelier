@@ -17,8 +17,8 @@ pub fn strata_config_defaut() -> PathBuf {
 /// Temps laissé au moteur pour charger le modèle avant de déclarer un échec.
 pub const DELAI_MOTEUR_S: u64 = 600;
 pub const PORT_DEFAUT: u64 = 8181;
-/// Après 12 étapes avec des outils dans une même demande, l'assistant fait le point et rend la main.
-pub const POINT_ETAPE_DEFAUT: u32 = 12;
+/// Aucun arrêt d'office : l'assistant va au bout de la demande, même si la personne s'absente.
+pub const POINT_ETAPE_DEFAUT: u32 = 0;
 pub const CONTEXTE_DEFAUT: u64 = 131_072;
 /// Les quatre niveaux de réflexion que le gabarit de Qwen4 accepte.
 pub const EFFORTS: [&str; 4] = ["off", "low", "high", "xhigh"];
@@ -353,7 +353,7 @@ impl Config {
             mode: Mode::Normal,
             max_context: CONTEXTE_DEFAUT,
             max_tokens: None,
-            max_turns: 200,
+            max_turns: 1000,
             point_etape: POINT_ETAPE_DEFAUT,
             cwd,
             extra_dirs: Vec::new(),
