@@ -284,6 +284,17 @@ impl Permissions {
                     )),
                 }
             }
+            "GenerateImage" => {
+                if self.permis_par_regle(outil, &cible) {
+                    return Verdict::Autorise;
+                }
+                Verdict::Demander {
+                    toujours: Some((
+                        t!("Oui, et ne plus demander pour les images pendant la session").to_string(),
+                        Toujours::Regle(Regle { outil: "GenerateImage".to_string(), motif: None }),
+                    )),
+                }
+            }
             "Click" | "Type" => {
                 // Les deux gestes partagent une même règle, « Screen(programme) » : autoriser une fenêtre, c'est
                 // autoriser d'y cliquer et d'y taper.

@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod langue;
+mod images;
 mod maj;
 
 mod agent;
@@ -207,6 +208,9 @@ struct Impression {
     bavard: bool,
     usage: Option<api::Usage>,
     allers_retours: u32,
+    /// Le moteur du modèle, si c'est Atelier qui l'a lancé, et les réglages pour le relancer.
+    moteur: Option<moteur::Moteur>,
+    cfg: Config,
 }
 
 impl Impression {
@@ -247,6 +251,21 @@ impl Facade for Impression {
             }
             _ => {}
         }
+    }
+
+    fn liberer_carte(&mut self) -> bool {
+        match self.moteur.take() {
+            Some(mut m) => {
+                m.arreter();
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn reprendre_carte(&mut self) {
+        let muet: moteur::SurLigne = std::sync::Arc::new(|_| {});
+        self.moteur = moteur::assurer(&self.cfg, muet).0;
     }
 
     fn demander(&mut self, d: Demande) -> Decision {
@@ -330,7 +349,7 @@ fn repondre_et_quitter(cfg: Config, o: &Options, mut demande: String) -> i32 {
             return 1;
         }
     }
-    let mut sortie = Impression { forme: o.forme.clone(), bavard: o.bavard, usage: None, allers_retours: 0 };
+    let mut sortie = Impression { forme: o.forme.clone(), bavard: o.bavard, usage: None, allers_retours: 0, moteur: moteur_lance, cfg: agent.cfg.clone() };
     let resultat = agent.tour(&demande, &mut sortie);
     let usage = sortie.usage.unwrap_or_default();
     let (texte, erreur) = match &resultat {
@@ -356,7 +375,7 @@ fn repondre_et_quitter(cfg: Config, o: &Options, mut demande: String) -> i32 {
             "usage": {"input_tokens": usage.prompt, "cached_input_tokens": usage.en_cache, "output_tokens": usage.reponse, "reasoning_tokens": usage.reflexion},
         })),
     }
-    if let Some(mut m) = moteur_lance {
+    if let Some(mut m) = sortie.moteur.take() {
         m.arreter();
     }
     if erreur { 1 } else { 0 }

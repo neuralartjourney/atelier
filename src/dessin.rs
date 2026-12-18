@@ -170,7 +170,7 @@ impl App {
                 match vue {
                     Vue::Diff { lignes, .. } => l.extend(render::diff(lignes, larg, 24, "  ")),
                     Vue::Taches(t) => l.extend(render::taches(t, "    ")),
-                    Vue::Rien => {}
+                    Vue::Rien | Vue::Image(_) => {}
                 }
             }
             Bloc::Info(t) => {

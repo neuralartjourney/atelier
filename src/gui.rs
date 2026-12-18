@@ -91,6 +91,7 @@ fn empreinte(bloc: &Bloc, largeur: f32) -> u64 {
                 Vue::Rien => 0usize.hash(&mut h),
                 Vue::Diff { lignes, .. } => (1usize, lignes.len()).hash(&mut h),
                 Vue::Taches(t) => (2usize, t.len()).hash(&mut h),
+                Vue::Image(c) => (3usize, c).hash(&mut h),
             }
         }
     }
@@ -318,6 +319,56 @@ fn en_ligne(texte: &str, taille: f32, couleur: Color32, tout_gras: bool) -> egui
         job.append(&cour, 0.0, normal(gras));
     }
     job
+}
+
+/// Le plus grand côté d'un aperçu d'image gardé en mémoire (points).
+const APERCU_COTE_MAX: usize = 1024;
+
+/// Lit une image PNG et la réduit pour l'aperçu. None si le fichier manque ou n'est pas lisible.
+fn lire_apercu(chemin: &std::path::Path) -> Option<egui::ColorImage> {
+    let mut decodeur = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(chemin).ok()?));
+    decodeur.set_transformations(png::Transformations::normalize_to_color8());
+    let mut lecteur = decodeur.read_info().ok()?;
+    let mut tampon = vec![0u8; lecteur.output_buffer_size()];
+    let info = lecteur.next_frame(&mut tampon).ok()?;
+    let (largeur, hauteur) = (info.width as usize, info.height as usize);
+    let canaux = match info.color_type {
+        png::ColorType::Rgba => 4,
+        png::ColorType::Rgb => 3,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Grayscale => 1,
+        png::ColorType::Indexed => return None,
+    };
+    if largeur == 0 || hauteur == 0 || tampon.len() < largeur * hauteur * canaux {
+        return None;
+    }
+    // un point sur « pas » : l'aperçu n'a pas besoin de toute l'image
+    let pas = largeur.max(hauteur).div_ceil(APERCU_COTE_MAX).max(1);
+    let (l, h) = (largeur.div_ceil(pas), hauteur.div_ceil(pas));
+    let mut rgba = Vec::with_capacity(l * h * 4);
+    for y in (0..hauteur).step_by(pas) {
+        for x in (0..largeur).step_by(pas) {
+            let p = &tampon[(y * largeur + x) * canaux..][..canaux];
+            rgba.extend_from_slice(&match canaux {
+                4 => [p[0], p[1], p[2], p[3]],
+                3 => [p[0], p[1], p[2], 255],
+                2 => [p[0], p[0], p[0], p[1]],
+                _ => [p[0], p[0], p[0], 255],
+            });
+        }
+    }
+    Some(egui::ColorImage::from_rgba_unmultiplied([l, h], &rgba))
+}
+
+/// L'aperçu d'une image créée, prêt à dessiner. Le fichier n'est lu qu'une fois par ouverture de la fenêtre.
+fn texture_image(ctx: &egui::Context, chemin: &std::path::Path) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new(("image-creee", chemin));
+    if let Some(deja) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
+        return deja;
+    }
+    let lue = lire_apercu(chemin).map(|image| ctx.load_texture(chemin.to_string_lossy(), image, egui::TextureOptions::LINEAR));
+    ctx.data_mut(|d| d.insert_temp(id, lue.clone()));
+    lue
 }
 
 fn bloc_code(ui: &mut egui::Ui, code: &str) {
@@ -806,6 +857,23 @@ impl Fenetre {
                     Vue::Taches(t) => {
                         ui.horizontal(ligne);
                         ui.indent(("etapes", numero), |ui| etapes(ui, t));
+                    }
+                    Vue::Image(chemin) => {
+                        ui.horizontal(ligne);
+                        if let Some(texture) = texture_image(ui.ctx(), chemin) {
+                            let taille = texture.size_vec2();
+                            let largeur = taille.x.min((ui.available_width() - 18.0).clamp(80.0, 460.0));
+                            ui.horizontal(|ui| {
+                                ui.add_space(18.0);
+                                ui.add(egui::Image::from_texture(egui::load::SizedTexture::from_handle(&texture)).fit_to_exact_size(egui::vec2(largeur, largeur * taille.y / taille.x.max(1.0))));
+                            });
+                        }
+                        if !apercu.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(18.0);
+                                ui.add(egui::Label::new(petit(apercu, SOMBRE)).truncate());
+                            });
+                        }
                     }
                     Vue::Rien => {
                         ui.horizontal(|ui| {
@@ -1633,5 +1701,30 @@ mod essais_affichage {
             });
             assert!(largeur <= 600.0, "« {debut} » : {largeur}");
         }
+    }
+
+    /// Une image créée est lue, réduite pour l'aperçu et gardée ; un fichier absent ne casse rien.
+    #[test]
+    fn une_image_creee_donne_un_apercu() {
+        let d = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("essais").join("apercu");
+        std::fs::create_dir_all(&d).unwrap();
+        let chemin = d.join("grande.png");
+        let (largeur, hauteur) = (3000usize, 10usize);
+        let mut octets = Vec::new();
+        {
+            let mut e = png::Encoder::new(&mut octets, largeur as u32, hauteur as u32);
+            e.set_color(png::ColorType::Rgb);
+            e.set_depth(png::BitDepth::Eight);
+            e.write_header().unwrap().write_image_data(&[200u8, 10, 10].repeat(largeur * hauteur)).unwrap();
+        }
+        std::fs::write(&chemin, octets).unwrap();
+        let image = super::lire_apercu(&chemin).expect("le PNG doit être lu");
+        assert_eq!(image.size, [1000, 4], "un point sur trois");
+        assert_eq!(image.pixels[0], egui::Color32::from_rgb(200, 10, 10));
+        let ctx = egui::Context::default();
+        let texture = super::texture_image(&ctx, &chemin).expect("l'aperçu doit être prêt");
+        assert_eq!(texture.size(), [1000, 4]);
+        assert!(super::texture_image(&ctx, &chemin).is_some(), "le second appel reprend l'aperçu gardé");
+        assert!(super::texture_image(&ctx, &d.join("absente.png")).is_none());
     }
 }

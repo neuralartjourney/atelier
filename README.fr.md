@@ -193,6 +193,47 @@ fait pas en ligne de commande : il photographie l'écran, clique à un point de 
 - Le résultat dépend du modèle : il lui faut un modèle qui lit les images, et un modèle local peut manquer les
   petites cibles. Photographier une seule fenêtre (`window`) lui donne une image plus nette que tout l'écran.
 
+## Créer des images (facultatif)
+
+Atelier peut faire créer des images au modèle : vous écrivez « fais-moi une image de… », il rédige la description,
+vous donnez votre accord, et l'image apparaît dans la conversation. Elle est rangée en PNG dans le dossier `images`
+de votre projet. Tout se passe sur votre ordinateur.
+
+Atelier ne dessine pas lui-même : il pilote [ComfyUI](https://github.com/comfyanonymous/ComfyUI), que vous installez
+vous-même avec au moins un modèle d'images (carte AMD ou NVIDIA, selon la version de ComfyUI choisie). Indiquez
+ensuite dans `%USERPROFILE%\.atelier\settings.json` comment le lancer :
+
+```json
+{
+  "image_engine_command": ["C:\\ComfyUI\\python_embeded\\python.exe", "-s", "ComfyUI\\main.py", "--disable-auto-launch"],
+  "image_engine_cwd": "C:\\ComfyUI",
+  "image_checkpoint": "flux1-schnell-fp8.safetensors",
+  "image_steps": 4,
+  "image_cfg": 1
+}
+```
+
+- `image_engine_command` et `image_engine_cwd` : la commande qui lance ComfyUI et son dossier. Atelier le lance au
+  moment de créer une image, puis l'arrête. Si vous préférez le lancer vous-même, mettez seulement
+  `"image_engine_url": "http://127.0.0.1:8188"`.
+- `image_checkpoint` : le modèle, tel qu'il est nommé dans `models/checkpoints` (sans ce réglage, le premier trouvé).
+  `image_steps` et `image_cfg` dépendent du modèle : 4 et 1 pour Flux schnell, 20 et 7 (les valeurs par défaut) pour
+  SDXL.
+- `image_workflow` : pour un modèle qui ne tient pas dans un seul fichier, donnez votre propre graphe, exporté de
+  ComfyUI au format « API ». Atelier y met la description, la taille et la graine là où vous écrivez `{{prompt}}`,
+  `"{{width}}"`, `"{{height}}"` et `"{{seed}}"`. Le graphe doit finir par un nœud SaveImage.
+
+À savoir :
+
+- Le modèle de texte et le modèle d'images ne tiennent pas ensemble sur une carte graphique ordinaire. Atelier
+  arrête donc le moteur de texte qu'il a lancé, crée l'image, puis le relance : comptez une minute de plus par image.
+  Un moteur que vous avez lancé vous-même (Strata ouvert à part, LM Studio…) n'est pas arrêté.
+- Chaque image demande votre accord ; « Oui, et ne plus demander » vaut pour la session (`GenerateImage` dans le
+  réglage `permissions` le fait pour de bon).
+- Si un programme de la liste `busy_processes` est ouvert (un jeu), aucune image n'est créée.
+- Les licences des modèles d'images varient : certaines interdisent l'usage commercial. Lisez celle du vôtre.
+- Les vidéos ne sont pas encore prises en charge.
+
 ## Les langues
 
 L'interface prend la langue de Windows. Pour en choisir une autre : `/langue en` dans l'appli, `--lang en` au

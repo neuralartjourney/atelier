@@ -92,6 +92,8 @@ pub enum Ev {
     OutilDebut { id: String, resume: String },
     OutilFin { id: String, ok: bool, apercu: String, vue: Vue },
     Activite(String),
+    /// Où en est un outil long (la création d'une image).
+    Avancement(String),
     Usage { usage: Usage, vitesse: Option<f64> },
     Info(String),
     Erreur(String),
@@ -127,6 +129,13 @@ pub struct Demande {
 pub trait Facade {
     fn emettre(&mut self, ev: Ev);
     fn demander(&mut self, d: Demande) -> Decision;
+    /// Arrête le moteur du modèle de texte, si c'est Atelier qui l'a lancé, pour laisser la carte graphique à un
+    /// autre travail. Vrai s'il a été arrêté : il faudra alors appeler `reprendre_carte`.
+    fn liberer_carte(&mut self) -> bool {
+        false
+    }
+    /// Relance le moteur du modèle de texte après `liberer_carte`.
+    fn reprendre_carte(&mut self) {}
 }
 
 pub struct Agent {
@@ -503,7 +512,7 @@ impl Agent {
     }
 
     fn outils(&self, profondeur: u8) -> Vec<Value> {
-        tools::definitions(profondeur == 0, self.cfg.ecran && profondeur == 0)
+        tools::definitions(profondeur == 0, self.cfg.ecran && profondeur == 0, self.cfg.cree_des_images() && profondeur == 0)
             .into_iter()
             .filter(|d| {
                 let nom = d.pointer("/function/name").and_then(Value::as_str).unwrap_or("");
@@ -862,7 +871,73 @@ impl Agent {
             }
             return (self.assistant_secondaire(args, f), false);
         }
+        if nom == "GenerateImage" {
+            if profondeur > 0 || !self.cfg.cree_des_images() {
+                return (Sortie::echec(tm!("La création d'images n'est pas disponible ici.")), false);
+            }
+            return (self.creer_image(args, f), false);
+        }
         (tools::executer(&self.cfg, &mut self.etat, &self.http, &self.annule, nom, args), false)
+    }
+
+    /// Crée une image avec le moteur d'images. Le modèle de texte lancé par Atelier est arrêté le temps de la
+    /// création (les deux ne tiennent pas ensemble sur la carte graphique), puis relancé avant de rendre la main.
+    fn creer_image(&mut self, args: &Value, f: &mut dyn Facade) -> Sortie {
+        let (demande, chemin) = match crate::images::lire_demande(&self.cfg, args) {
+            Ok(d) => d,
+            Err(e) => return Sortie::echec(e),
+        };
+        if let Some(nom) = crate::moteur::occupant(&self.cfg) {
+            return Sortie::echec(tm!("« {nom} » est ouvert et utilise la carte graphique : aucune image n'a été créée. Dites à la personne de le fermer, puis de redemander.", nom = nom));
+        }
+        let en_pause = f.liberer_carte();
+        let resultat = crate::images::creer(&self.cfg, &demande, &self.annule, &mut |t| f.emettre(Ev::Avancement(t)));
+        let mut suite = String::new();
+        if en_pause {
+            f.emettre(Ev::Avancement(t!("retour du modèle de texte…").to_string()));
+            f.reprendre_carte();
+            if !self.attendre_le_modele() {
+                suite = tm!(" Attention : le modèle de texte n'est pas revenu ; la personne peut le relancer avec /demarrer.").to_string();
+            }
+        }
+        let image = match resultat {
+            Ok(i) => i,
+            Err(e) => return Sortie::echec(format!("{e}{suite}")),
+        };
+        let ecriture = chemin.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&chemin, &image.png));
+        if let Err(e) = ecriture {
+            return Sortie::echec(tm!("L'image est faite mais n'a pas pu être enregistrée ({chemin}) : {e}", chemin = chemin.display(), e = e));
+        }
+        let (largeur, hauteur) = crate::images::taille_png(&image.png).unwrap_or((demande.largeur, demande.hauteur));
+        let court = tools::chemin_court(&self.cfg, &chemin);
+        let secondes = image.duree.as_secs();
+        let mut texte = tm!(
+            "Image créée et enregistrée : {chemin} ({largeur} × {hauteur} points, graine {graine}, {secondes} s). La personne la voit dans la conversation.",
+            chemin = chemin.display(), largeur = largeur, hauteur = hauteur, graine = demande.graine, secondes = secondes
+        );
+        if self.cfg.images {
+            texte.push_str(tm!(" Pour la regarder vous-même, lisez ce fichier avec Read."));
+        }
+        if !image.modele.is_empty() {
+            texte.push_str(&tm!(" Modèle d'images : {modele}.", modele = image.modele));
+        }
+        texte.push_str(&suite);
+        Sortie { texte, erreur: false, apercu: t!("{chemin} · {secondes} s", chemin = court, secondes = secondes), vue: Vue::Image(chemin) }
+    }
+
+    /// Attend que le modèle de texte réponde de nouveau. Faux s'il ne revient pas, ou si la personne interrompt.
+    fn attendre_le_modele(&self) -> bool {
+        let limite = std::time::Instant::now() + Duration::from_secs(crate::config::DELAI_MOTEUR_S);
+        while std::time::Instant::now() < limite {
+            if api::sante(&self.cfg.base_url, Duration::from_millis(1500)).is_some_and(|s| s.charge) {
+                return true;
+            }
+            if self.annule() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(700));
+        }
+        false
     }
 
     fn assistant_secondaire(&mut self, args: &Value, f: &mut dyn Facade) -> Sortie {

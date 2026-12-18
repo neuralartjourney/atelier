@@ -195,6 +195,12 @@ fn hasard(tampon: &mut [u8]) -> bool {
 }
 
 fn lancer(cfg: &Config, cmd: &[String], avec_garde: bool, sur: &SurLigne) -> std::io::Result<Moteur> {
+    lancer_programme(cmd, cfg.moteur_cwd.as_deref(), "moteur.log", avec_garde, sur)
+}
+
+/// Lance un serveur local sans fenêtre, dans un « job » Windows (il s'arrête avec Atelier), et garde ses dernières
+/// lignes. Sert au moteur du modèle et au moteur d'images.
+pub fn lancer_programme(cmd: &[String], dossier_de_travail: Option<&std::path::Path>, nom_du_journal: &str, avec_garde: bool, sur: &SurLigne) -> std::io::Result<Moteur> {
     let mut c = Command::new(&cmd[0]);
     c.args(&cmd[1..]);
     // Sans clé (le hasard de l'ordinateur a refusé), le moteur est lancé sans surveillance par tube.
@@ -206,7 +212,7 @@ fn lancer(cfg: &Config, cmd: &[String], avec_garde: bool, sur: &SurLigne) -> std
         c.stdin(Stdio::null());
     }
     c.stdout(Stdio::piped()).stderr(Stdio::piped()).env("PYTHONUNBUFFERED", "1").env("PYTHONIOENCODING", "utf-8");
-    if let Some(d) = cfg.moteur_cwd.as_ref().filter(|d| d.is_dir()) {
+    if let Some(d) = dossier_de_travail.filter(|d| d.is_dir()) {
         c.current_dir(d);
     }
     sans_fenetre(&mut c);
@@ -215,7 +221,7 @@ fn lancer(cfg: &Config, cmd: &[String], avec_garde: bool, sur: &SurLigne) -> std
     let dernieres = Arc::new(Mutex::new(VecDeque::new()));
     let dossier = crate::config::dossier_appli();
     let journal = std::fs::create_dir_all(&dossier)
-        .and_then(|_| std::fs::File::create(dossier.join("moteur.log")))
+        .and_then(|_| std::fs::File::create(dossier.join(nom_du_journal)))
         .ok()
         .map(|f| Arc::new(Mutex::new(f)));
     if let Some(s) = enfant.stdout.take() {

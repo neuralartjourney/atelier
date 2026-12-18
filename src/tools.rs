@@ -53,6 +53,8 @@ pub enum Vue {
     Rien,
     Diff { ajouts: usize, retraits: usize, lignes: Vec<LigneDiff> },
     Taches(Vec<Tache>),
+    /// Une image créée, à montrer dans la conversation.
+    Image(PathBuf),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -171,7 +173,7 @@ pub fn tronquer_milieu(texte: &str, max: usize) -> String {
 
 // ------------------------------------------------------------------------------------------ définitions
 
-pub fn definitions(avec_assistant: bool, ecran: bool) -> Vec<Value> {
+pub fn definitions(avec_assistant: bool, ecran: bool, images: bool) -> Vec<Value> {
     let mut d = vec![
         outil("Read", tm!("Lit un fichier texte, ou montre une image (png, jpg, gif, bmp, webp). Pour un texte, renvoie les lignes numérotées. Par défaut les 2000 premières lignes ; pour un grand fichier, utiliser offset et limit. À faire avant toute modification d'un fichier."),
             json!({"file_path": {"type": "string", "description": tm!("Chemin du fichier (absolu, ou relatif au dossier de travail).")},
@@ -224,6 +226,15 @@ pub fn definitions(avec_assistant: bool, ecran: bool) -> Vec<Value> {
                    "prompt": {"type": "string", "description": tm!("La consigne complète, avec tout le contexte utile.")}}),
             &["description", "prompt"]));
     }
+    if images {
+        d.push(outil("GenerateImage", tm!("Crée une image à partir d'une description, avec le moteur d'images de cet ordinateur, puis l'enregistre en PNG dans le dossier de travail et la montre à la personne. Écrivez prompt en anglais, précis et concret : le sujet, le décor, la lumière, le style. Une image prend de trente secondes à quelques minutes ; pendant ce temps le modèle de texte peut être mis en pause, puis il revient. Une image par appel. La personne doit donner son accord."),
+            json!({"prompt": {"type": "string", "description": tm!("La description de l'image, en anglais.")},
+                   "width": {"type": "integer", "description": tm!("Largeur en points (1024 par défaut, de 256 à 2048).")},
+                   "height": {"type": "integer", "description": tm!("Hauteur en points (1024 par défaut, de 256 à 2048).")},
+                   "seed": {"type": "integer", "description": tm!("Graine du hasard : la même graine redonne la même image (au hasard par défaut).")},
+                   "file_path": {"type": "string", "description": tm!("Où enregistrer l'image, dans le dossier de travail (par défaut : images/ avec un nom tiré de la description).")}}),
+            &["prompt"]));
+    }
     if ecran {
         d.push(outil("Screenshot", tm!("Photographie l'écran de l'ordinateur et vous montre l'image, avec la liste des fenêtres visibles et leur rectangle. À faire avant tout Click, et après chaque geste pour voir le résultat. Sans window, tout l'écran principal ; avec window, cette fenêtre seulement (image plus nette). La personne doit donner son accord."),
             json!({"window": {"type": "string", "description": tm!("Une partie du titre de la fenêtre à photographier, ou le nom de son programme (facultatif).")}}),
@@ -260,6 +271,7 @@ pub fn resume(cfg: &Config, nom: &str, args: &Value) -> String {
         "TodoWrite" => t!("Étapes du travail").to_string(),
         "WebFetch" => t!("Page web({adresse})", adresse = couper(chaine(args, "url").unwrap_or(""), 80)),
         "Agent" => t!("Assistant secondaire({tache})", tache = couper(chaine(args, "description").unwrap_or(""), 60)),
+        "GenerateImage" => t!("Image({description})", description = couper(&chaine(args, "prompt").unwrap_or("").replace('\n', " "), 70)),
         "Screenshot" => match chaine(args, "window") {
             Some(f) => t!("Capture d'écran({fenetre})", fenetre = couper(f, 40)),
             None => t!("Capture d'écran").to_string(),
@@ -1169,6 +1181,7 @@ pub fn executer(
         }
         "TodoWrite" => taches(etat, args),
         "WebFetch" => page_web(http, args),
+        "GenerateImage" => Sortie::echec(tm!("La création d'images n'est pas disponible ici.")),
         "Screenshot" | "Click" | "Type" if !cfg.ecran => Sortie::echec(tm!("Le pilotage de l'écran n'est pas activé. La personne peut l'activer avec le réglage « screen_control » ou l'option --screen, dans la fenêtre d'Atelier.")),
         "Screenshot" => match crate::ecran::photographier(chaine(args, "window")) {
             Ok(capture) => {
@@ -1206,6 +1219,7 @@ pub fn nom_canonique(nom: &str) -> String {
         "todowrite" | "todo_write" | "todo" | "update_todos" => "TodoWrite",
         "webfetch" | "web_fetch" | "fetch" | "fetch_url" => "WebFetch",
         "agent" | "task" | "subagent" => "Agent",
+        "generateimage" | "generate_image" | "create_image" | "image_generation" | "text_to_image" | "generer_image" => "GenerateImage",
         "screenshot" | "capture" | "take_screenshot" => "Screenshot",
         "click" | "mouse_click" | "left_click" | "clic" => "Click",
         "type" | "type_text" | "keyboard" | "key" | "frappe" => "Type",

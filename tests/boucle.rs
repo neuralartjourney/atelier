@@ -436,3 +436,87 @@ fn une_sortie_trop_longue_est_gardee_dans_un_fichier() {
     assert!(std::fs::metadata(gardes[0].path()).unwrap().len() >= 40_000);
     let _ = std::fs::remove_dir_all(&dossier);
 }
+
+/// Un faux ComfyUI : il rend une image d'un point, sans carte graphique.
+fn faux_comfyui() -> String {
+    let ecoute = TcpListener::bind("127.0.0.1:0").unwrap();
+    let adresse = format!("http://{}", ecoute.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut flux in ecoute.incoming().flatten() {
+            let mut lecteur = BufReader::new(flux.try_clone().unwrap());
+            let mut premiere = String::new();
+            let _ = lecteur.read_line(&mut premiere);
+            let mut longueur = 0usize;
+            loop {
+                let mut ligne = String::new();
+                if lecteur.read_line(&mut ligne).unwrap_or(0) == 0 || ligne.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = ligne.to_lowercase().strip_prefix("content-length:") {
+                    longueur = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut corps = vec![0u8; longueur];
+            let _ = lecteur.read_exact(&mut corps);
+            let chemin = premiere.split_whitespace().nth(1).unwrap_or("");
+            let (genre, reponse): (&str, Vec<u8>) = if chemin == "/prompt" {
+                ("application/json", json!({"prompt_id": "essai"}).to_string().into_bytes())
+            } else if chemin == "/history/essai" {
+                ("application/json", json!({"essai": {"status": {"status_str": "success"}, "outputs": {"7": {"images": [{"filename": "img.png", "subfolder": "atelier", "type": "output"}]}}}}).to_string().into_bytes())
+            } else if chemin.starts_with("/view?") {
+                let mut octets = Vec::new();
+                {
+                    let mut e = png::Encoder::new(&mut octets, 1, 1);
+                    e.set_color(png::ColorType::Rgba);
+                    e.set_depth(png::BitDepth::Eight);
+                    e.write_header().unwrap().write_image_data(&[0, 0, 255, 255]).unwrap();
+                }
+                ("image/png", octets)
+            } else {
+                ("application/json", b"{}".to_vec())
+            };
+            let _ = write!(flux, "HTTP/1.1 200 OK\r\nContent-Type: {genre}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reponse.len());
+            let _ = flux.write_all(&reponse);
+        }
+    });
+    adresse
+}
+
+#[test]
+fn une_image_est_creee_avec_l_accord_et_rangee_dans_le_projet() {
+    let dossier = dossier_essai("image");
+    let scenario: Scenario = Arc::new(|numero, _| {
+        if numero == 1 { appel("GenerateImage", json!({"prompt": "a blue boat", "width": 512, "height": 512, "file_path": "dessins/bateau.png"})) } else { reponse("Image faite.") }
+    });
+    let outils = |demande: &Value| demande["tools"].as_array().map(|l| l.iter().filter_map(|o| o["function"]["name"].as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+
+    // Sans réglage d'images, l'outil n'est pas proposé au modèle.
+    let (adresse, recues) = faux_serveur(Arc::new(|_, _| reponse("Bonjour.")));
+    let (code, _, erreurs) = lancer(&adresse, &dossier, &[], "Bonjour");
+    assert_eq!(code, 0, "erreurs : {erreurs}");
+    assert!(!outils(&recues.lock().unwrap()[0]).contains(&"GenerateImage".to_string()));
+
+    let donnees = dossier.join(".donnees-atelier");
+    std::fs::create_dir_all(&donnees).unwrap();
+    std::fs::write(donnees.join("settings.json"), json!({"image_engine_url": faux_comfyui(), "image_checkpoint": "essai.safetensors"}).to_string()).unwrap();
+
+    // Sans accord : rien n'est créé.
+    let (adresse, recues) = faux_serveur(scenario.clone());
+    let (code, _, erreurs) = lancer(&adresse, &dossier, &[], "Dessine un bateau bleu");
+    assert_eq!(code, 0);
+    assert!(outils(&recues.lock().unwrap()[0]).contains(&"GenerateImage".to_string()), "l'outil doit être proposé");
+    assert!(erreurs.contains("Action refusée"), "erreurs : {erreurs}");
+    assert!(!dossier.join("dessins").exists());
+
+    // Avec l'accord : l'image est rangée dans le projet et le modèle l'apprend.
+    let (adresse, recues) = faux_serveur(scenario);
+    let (code, sortie, erreurs) = lancer(&adresse, &dossier, &["--allowed-tools", "GenerateImage"], "Dessine un bateau bleu");
+    assert_eq!(code, 0, "erreurs : {erreurs}");
+    assert_eq!(sortie.trim(), "Image faite.");
+    let image = std::fs::read(dossier.join("dessins").join("bateau.png")).expect("l'image doit être enregistrée");
+    assert!(image.starts_with(&[0x89, b'P', b'N', b'G']));
+    let outil = dernier_role(&recues.lock().unwrap()[1], "tool").unwrap();
+    let texte = outil["content"].as_str().unwrap();
+    assert!(texte.contains("Image créée") && texte.contains("bateau.png") && texte.contains("essai.safetensors"), "{texte}");
+    let _ = std::fs::remove_dir_all(&dossier);
+}

@@ -92,6 +92,16 @@ pub struct Config {
     pub moteur_cmd: Option<Vec<String>>,
     pub moteur_cwd: Option<PathBuf>,
     pub occupants: Vec<String>,
+    /// La création d'images par un serveur ComfyUI local : la commande qui le lance (« image_engine_command ») et
+    /// son dossier, son adresse (« image_engine_url »), un graphe à soi (« image_workflow ») ou, pour le graphe
+    /// fourni, le modèle, le nombre d'étapes et la force de la consigne. Sans commande ni adresse, pas d'outil d'image.
+    pub image_cmd: Option<Vec<String>>,
+    pub image_cwd: Option<PathBuf>,
+    pub image_url: Option<String>,
+    pub image_graphe: Option<PathBuf>,
+    pub image_modele: Option<String>,
+    pub image_etapes: u32,
+    pub image_cfg: f64,
     /// Délais des commandes (millisecondes) et taille de leur sortie renvoyée au modèle (caractères).
     pub shell_delai_defaut_ms: u64,
     pub shell_delai_max_ms: u64,
@@ -125,9 +135,9 @@ pub struct Config {
 
 /// Les réglages qu'un projet ne peut pas poser lui-même : ils lancent un programme, changent l'adresse où part la
 /// conversation, ou retirent des demandes d'accord. Un dossier téléchargé pourrait sinon les contenir.
-const REGLAGES_RESERVES: [&str; 12] = [
+const REGLAGES_RESERVES: [&str; 16] = [
     "engine_command", "engine_cwd", "strata_config", "auto_engine", "external_engine", "base_url", "api_key", "voice_exe", "voice_model",
-    "screen_control", "trusted_projects", "busy_processes",
+    "screen_control", "trusted_projects", "busy_processes", "image_engine_command", "image_engine_cwd", "image_engine_url", "image_workflow",
 ];
 
 pub fn dossier_utilisateur() -> PathBuf {
@@ -135,6 +145,18 @@ pub fn dossier_utilisateur() -> PathBuf {
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+impl Config {
+    /// Vrai si la création d'images est réglée : l'outil est alors proposé au modèle.
+    pub fn cree_des_images(&self) -> bool {
+        self.image_cmd.is_some() || self.image_url.is_some()
+    }
+
+    /// L'adresse du serveur d'images (celle de ComfyUI par défaut).
+    pub fn adresse_images(&self) -> String {
+        self.image_url.clone().unwrap_or_else(|| "http://127.0.0.1:8188".to_string())
+    }
 }
 
 /// Dossier des données de l'appli (sessions, sauvegardes, réglages).
@@ -365,6 +387,13 @@ impl Config {
             moteur_cmd: None,
             moteur_cwd: None,
             occupants: OCCUPANTS_DEFAUT.iter().map(|s| s.to_string()).collect(),
+            image_cmd: None,
+            image_cwd: None,
+            image_url: None,
+            image_graphe: None,
+            image_modele: None,
+            image_etapes: 20,
+            image_cfg: 7.0,
             shell_delai_defaut_ms: crate::tools::DELAI_COMMANDE_DEFAUT_MS,
             shell_delai_max_ms: crate::tools::DELAI_COMMANDE_MAX_MS,
             shell_sortie_max: crate::tools::SORTIE_MAX,
@@ -573,6 +602,29 @@ impl Config {
         }
         if let Some(liste) = v.get("busy_processes").and_then(Value::as_array) {
             self.occupants = liste.iter().filter_map(Value::as_str).map(str::to_string).collect();
+        }
+        if let Some(liste) = v.get("image_engine_command").and_then(Value::as_array) {
+            let cmd: Vec<String> = liste.iter().filter_map(Value::as_str).map(str::to_string).collect();
+            self.image_cmd = (!cmd.is_empty()).then_some(cmd);
+        }
+        let texte = |nom: &str| v.get(nom).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        if let Some(s) = texte("image_engine_cwd") {
+            self.image_cwd = Some(PathBuf::from(s));
+        }
+        if let Some(s) = texte("image_engine_url") {
+            self.image_url = Some(s.trim_end_matches('/').to_string());
+        }
+        if let Some(s) = texte("image_workflow") {
+            self.image_graphe = Some(PathBuf::from(s));
+        }
+        if let Some(s) = texte("image_checkpoint") {
+            self.image_modele = Some(s);
+        }
+        if let Some(n) = v.get("image_steps").and_then(Value::as_u64) {
+            self.image_etapes = n.clamp(1, 150) as u32;
+        }
+        if let Some(n) = v.get("image_cfg").and_then(Value::as_f64) {
+            self.image_cfg = n.clamp(0.0, 30.0);
         }
         if let Some(n) = v.get("max_tokens").and_then(Value::as_u64) {
             self.max_tokens = Some(n);

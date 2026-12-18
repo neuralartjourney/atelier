@@ -183,6 +183,46 @@ Atelier with `--screen` or put `"screen_control": true` in the settings.
 - How well this works depends on the model: it needs a model that reads images, and a local model may miss small
   targets. Photographing one window (`window`) gives it a sharper image than the whole screen.
 
+## Creating images (optional)
+
+Atelier can let the model create images: you write "make me an image of…", it writes the description, you give your
+approval, and the image shows up in the conversation. It is saved as a PNG in the `images` folder of your project.
+Everything happens on your computer.
+
+Atelier does not draw by itself: it drives [ComfyUI](https://github.com/comfyanonymous/ComfyUI), which you install
+yourself with at least one image model (AMD or NVIDIA card, depending on the ComfyUI build you pick). Then say in
+`%USERPROFILE%\.atelier\settings.json` how to start it:
+
+```json
+{
+  "image_engine_command": ["C:\\ComfyUI\\python_embeded\\python.exe", "-s", "ComfyUI\\main.py", "--disable-auto-launch"],
+  "image_engine_cwd": "C:\\ComfyUI",
+  "image_checkpoint": "flux1-schnell-fp8.safetensors",
+  "image_steps": 4,
+  "image_cfg": 1
+}
+```
+
+- `image_engine_command` and `image_engine_cwd`: the command that starts ComfyUI, and its folder. Atelier starts it
+  when an image is needed, then stops it. If you would rather start it yourself, only set
+  `"image_engine_url": "http://127.0.0.1:8188"`.
+- `image_checkpoint`: the model, as it is named in `models/checkpoints` (without this setting, the first one found).
+  `image_steps` and `image_cfg` depend on the model: 4 and 1 for Flux schnell, 20 and 7 (the defaults) for SDXL.
+- `image_workflow`: for a model that does not fit in a single file, give your own workflow, exported from ComfyUI in
+  "API" format. Atelier puts the description, the size and the seed wherever you write `{{prompt}}`, `"{{width}}"`,
+  `"{{height}}"` and `"{{seed}}"`. The workflow must end with a SaveImage node.
+
+Good to know:
+
+- The text model and the image model do not fit together on an ordinary graphics card. So Atelier stops the text
+  engine it started, creates the image, then starts it again: allow one more minute per image. An engine you started
+  yourself (Strata opened separately, LM Studio…) is not stopped.
+- Every image asks for your approval; "Yes, and don't ask again" lasts for the session (`GenerateImage` in the
+  `permissions` settings does it for good).
+- If a program from the `busy_processes` list is open (a game), no image is created.
+- Image model licenses vary: some forbid commercial use. Read the one that comes with yours.
+- Videos are not supported yet.
+
 ## Languages
 
 The interface takes the language of Windows. To choose another one: `/langue en` in the app, `--lang en` on the

@@ -83,6 +83,11 @@ pub enum Msg {
     LigneMoteur(String),
     /// L'ancien moteur est arrêté et son port libéré : le nouveau modèle peut être lancé.
     MoteurArrete,
+    /// Un outil a besoin de la carte graphique (création d'une image) : arrêter le moteur lancé ici, et répondre
+    /// vrai une fois que c'est fait (faux s'il n'y en avait pas).
+    PauseMoteur(Sender<bool>),
+    /// L'outil a fini : relancer le moteur.
+    RepriseMoteur,
 }
 
 /// Où en est le moteur du modèle, vu de l'écran.
@@ -130,6 +135,13 @@ impl Facade for FacadeCanal {
             return Decision::Non;
         }
         rrx.recv().unwrap_or(Decision::Non)
+    }
+    fn liberer_carte(&mut self) -> bool {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx.send(Msg::PauseMoteur(rtx)).is_ok() && rrx.recv().unwrap_or(false)
+    }
+    fn reprendre_carte(&mut self) {
+        let _ = self.tx.send(Msg::RepriseMoteur);
     }
 }
 
@@ -600,6 +612,21 @@ impl App {
                 self.finir_reflexion();
                 self.accord = Some(Accord { demande, reponse, choix: 0 });
             }
+            Msg::PauseMoteur(reponse) => match self.moteur.take() {
+                Some(mut m) => {
+                    self.etat_moteur = EtatMoteur::Rien;
+                    self.sante = None;
+                    // L'arrêt peut prendre quelques secondes : il se fait à part pour ne pas figer l'écran.
+                    std::thread::spawn(move || {
+                        m.arreter();
+                        let _ = reponse.send(true);
+                    });
+                }
+                None => {
+                    let _ = reponse.send(false);
+                }
+            },
+            Msg::RepriseMoteur => self.lancer_moteur(),
             Msg::Ev(ev) => self.evenement(ev),
         }
     }
@@ -654,6 +681,7 @@ impl App {
                 }
             }
             Ev::Activite(t) => self.activite = t!("Assistant secondaire : {t}", t = t),
+            Ev::Avancement(t) => self.activite = t,
             Ev::Usage { usage, vitesse } => {
                 self.usage = Some(usage);
                 if vitesse.is_some() {
