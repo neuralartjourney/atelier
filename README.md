@@ -218,6 +218,9 @@ and more briefly Strata 0.2.32 with Swift Qwen4, LM Studio and `llama-server`. B
 - Uninterrupted work: the assistant completes the request without asking whether to continue. To make it stop and
   take stock every N steps with tools, set `"checkin_rounds": N` in `settings.json` (0, the default: never). You can also type while it works: your message is read between two steps, or at once with
   "⚡ Now" (Ctrl+Enter), which cuts the current thinking and resumes with your message, keeping the work done.
+- Updating: the "Update" button, top left of the window, looks for the latest version published on GitHub; a second
+  click downloads it, checks its SHA-256 checksum and replaces the program. The previous version stays next to it
+  (`atelier.exe.ancien`). Nothing is asked from the network without that click.
 - Pasting: Ctrl+V of a screenshot (or of files copied in Explorer) attaches it to the message, like dropping a file;
   pasted pictures are kept in `%USERPROFILE%\.atelier\collages\`.
 - Limits: a command has 2 minutes by default and 10 at most; the model receives at most 30000 characters of a

@@ -233,6 +233,9 @@ défauts sont les bienvenus.
   jamais). Vous pouvez aussi écrire pendant qu'il travaille : votre message est
   lu entre deux étapes, ou tout de suite avec « ⚡ Maintenant » (Ctrl+Entrée), qui coupe la réflexion en cours et
   reprend avec votre message, sans perdre le travail fait.
+- Mise à jour : le bouton « Mise à jour », en haut à gauche de la fenêtre, cherche la dernière version publiée sur
+  GitHub ; un second clic la télécharge, vérifie son empreinte SHA-256 et remplace le programme. L'ancienne version
+  reste à côté (`atelier.exe.ancien`). Rien n'est demandé au réseau sans ce clic.
 - Coller : Ctrl+V d'une capture d'écran (ou de fichiers copiés dans l'Explorateur) la joint au message, comme un
   fichier déposé ; les images collées sont gardées dans `%USERPROFILE%\.atelier\collages\`.
 - Limites : une commande a 2 minutes par défaut et 10 au plus ; le modèle reçoit au plus 30000 caractères de la

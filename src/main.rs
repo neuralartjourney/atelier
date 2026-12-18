@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod langue;
+mod maj;
 
 mod agent;
 mod api;

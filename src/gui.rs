@@ -50,6 +50,8 @@ enum Action {
     Exemple(String),
     /// Le bouton micro (ou F2) : commencer ou finir une dictée.
     Dictee,
+    /// Le bouton de mise à jour : chercher la dernière version, puis l'installer.
+    MiseAJour,
 }
 
 pub struct Fenetre {
@@ -70,6 +72,8 @@ pub struct Fenetre {
     /// La hauteur de chaque bloc de la discussion au dernier dessin, avec ce qui peut la changer : un bloc hors de
     /// la vue est remplacé par un vide de même hauteur, pour qu'une longue conversation reste fluide.
     hauteurs: std::cell::RefCell<Vec<(u64, f32)>>,
+    /// Où en est la mise à jour demandée par le bouton.
+    maj: Arc<Mutex<crate::maj::Etat>>,
 }
 
 /// Ce qui change la hauteur d'un bloc : la largeur et le contenu.
@@ -461,6 +465,7 @@ impl Fenetre {
             dictee: crate::voix::Dictee::nouvelle(),
             avant_dictee: String::new(),
             hauteurs: Default::default(),
+            maj: Default::default(),
         }
     }
 
@@ -515,6 +520,32 @@ impl Fenetre {
             ui.label(en_ligne("Atelier", 16.0, TEXTE, true));
             ui.label(petit(VERSION, SOMBRE));
         });
+        {
+            use crate::maj::Etat;
+            let etat = self.maj.lock().unwrap().clone();
+            let (texte, couleur, actif) = match &etat {
+                Etat::Repos => (t!("⟳  Mise à jour").to_string(), GRIS, true),
+                Etat::Recherche => (t!("Recherche d'une mise à jour…").to_string(), GRIS, false),
+                Etat::AJour => (t!("✓  Atelier est à jour").to_string(), GRIS, true),
+                Etat::Disponible(v) => (t!("⬇  Installer la version {v}", v = v), ACCENT, true),
+                Etat::Telechargement(v) => (t!("Téléchargement de la {v}…", v = v), GRIS, false),
+                Etat::Installee(v) => (t!("✓  Version {v} installée", v = v), ACCENT, false),
+                Etat::Erreur(_) => (t!("✗  Mise à jour : réessayer").to_string(), ROUGE, true),
+            };
+            let aide = match &etat {
+                Etat::Installee(_) => t!("Fermez puis rouvrez Atelier pour l'utiliser. L'ancienne version est gardée à côté du programme (atelier.exe.ancien).").to_string(),
+                Etat::Erreur(e) => e.clone(),
+                Etat::Disponible(_) => t!("Télécharge la nouvelle version depuis GitHub, vérifie son empreinte et remplace le programme. L'ancienne version est gardée à côté.").to_string(),
+                _ => t!("Cherche sur GitHub s'il existe une version plus récente d'Atelier. Rien n'est installé sans un second clic.").to_string(),
+            };
+            let rep = ui.add_enabled(actif, egui::Button::new(petit(texte, couleur)).frame(false)).on_hover_text(&aide).on_disabled_hover_text(&aide);
+            if rep.clicked() {
+                actions.push(Action::MiseAJour);
+            }
+            if let Etat::Installee(_) = &etat {
+                ui.add(egui::Label::new(petit(t!("Fermez puis rouvrez Atelier pour l'utiliser."), GRIS)).wrap());
+            }
+        }
         ui.add_space(6.0);
         if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(t!("+  Nouvelle conversation"))).clicked() {
             actions.push(Action::Commande("/nouveau".to_string()));
@@ -1192,6 +1223,33 @@ impl Fenetre {
                     Err(e) => self.app.note = Some((e, Instant::now())),
                 }
             }
+            Action::MiseAJour => {
+                use crate::maj::Etat;
+                let (etat, ctx) = (self.maj.clone(), ctx.clone());
+                let avant = etat.lock().unwrap().clone();
+                let poser = move |e: Etat| {
+                    *etat.lock().unwrap() = e;
+                    ctx.request_repaint();
+                };
+                match avant {
+                    Etat::Recherche | Etat::Telechargement(_) | Etat::Installee(_) => {}
+                    Etat::Disponible(v) => {
+                        poser(Etat::Telechargement(v.clone()));
+                        std::thread::spawn(move || match crate::maj::installer(&v) {
+                            Ok(()) => poser(Etat::Installee(v)),
+                            Err(e) => poser(Etat::Erreur(e)),
+                        });
+                    }
+                    Etat::Repos | Etat::AJour | Etat::Erreur(_) => {
+                        poser(Etat::Recherche);
+                        std::thread::spawn(move || match crate::maj::chercher() {
+                            Ok(Some(v)) => poser(Etat::Disponible(v)),
+                            Ok(None) => poser(Etat::AJour),
+                            Err(e) => poser(Etat::Erreur(e)),
+                        });
+                    }
+                }
+            }
             Action::JoindreImage => {
                 if let Some(fichiers) = rfd::FileDialog::new().set_title(t!("Fichiers à joindre")).set_directory(&self.app.cfg.cwd).pick_files() {
                     self.joindre(fichiers);
@@ -1431,7 +1489,7 @@ mod essais {
         Fenetre {
             app, texte: String::new(), image: None, dessins: 0, image_demandee: false, erreur_image: Default::default(), conversations: Vec::new(),
             dossiers: Vec::new(), listes_lues: None, choix_menu: 0, focus_voulu: false, dictee: crate::voix::Dictee::nouvelle(),
-            avant_dictee: String::new(), hauteurs: Default::default(),
+            avant_dictee: String::new(), hauteurs: Default::default(), maj: Default::default(),
         }
     }
 
