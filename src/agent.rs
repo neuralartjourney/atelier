@@ -1,7 +1,7 @@
 //! La boucle de travail : envoyer la conversation, lire la réponse, exécuter les outils demandés, recommencer.
 
 use crate::api::{self, ErreurApi, Flux, Usage};
-use crate::config::{dossier_appli, dossier_utilisateur, Config};
+use crate::config::{dossier_appli, Config};
 use crate::permissions::{Decision, Permissions, Verdict};
 use crate::session::{self, Session};
 use crate::tools::{self, EtatOutils, Sortie, Vue};
@@ -170,17 +170,15 @@ fn lire_memoire(chemin: &Path) -> Option<String> {
     Some(texte.chars().take(MEMOIRE_CARACTERES_MAX).collect())
 }
 
-/// Les fichiers de consignes de la personne : le sien (global), puis ceux du projet.
+/// Les fichiers de consignes de la personne : le sien (global), puis ceux du projet. Ceux d'un autre assistant
+/// (CLAUDE.md) ne sont jamais lus : ils parlent d'outils et de règles qui ne sont pas les siens.
 pub fn fichiers_memoire(cfg: &Config) -> Vec<PathBuf> {
     let mut liste = Vec::new();
-    let globaux = [
-        dossier_appli().join("ATELIER.md"),
-        dossier_utilisateur().join(".claude").join("CLAUDE.md"),
-    ];
-    if let Some(g) = globaux.iter().find(|p| p.is_file()) {
-        liste.push(g.clone());
+    let global = dossier_appli().join("ATELIER.md");
+    if global.is_file() {
+        liste.push(global);
     }
-    for nom in ["ATELIER.md", "AGENTS.md", "CLAUDE.md"] {
+    for nom in ["ATELIER.md", "AGENTS.md"] {
         let p = cfg.cwd.join(nom);
         if p.is_file() {
             liste.push(p);

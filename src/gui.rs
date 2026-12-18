@@ -366,7 +366,8 @@ fn markdown(ui: &mut egui::Ui, texte: &str) {
         if let Some(c) = rognee.strip_prefix("> ") {
             ui.horizontal_top(|ui| {
                 ui.add_space(retrait + 6.0);
-                ui.label(en_ligne(c, 14.5, GRIS, false));
+                // dans une rangée, un texte ne passe à la ligne que si on le demande
+                ui.add(egui::Label::new(en_ligne(c, 14.5, GRIS, false)).wrap());
             });
             continue;
         }
@@ -1461,6 +1462,7 @@ mod essais {
             .collect();
         for (nom, blocs) in [("un bloc", un_bloc), ("code", un_code), ("mélange", melange)] {
             let ctx = egui::Context::default();
+            super::polices(&ctx);
             polices(&ctx);
             style(&ctx);
             let mut app = App::nouvelle(crate::config::Config::defaut(PathBuf::from(".")));
@@ -1548,5 +1550,30 @@ mod essais {
         assert!(entiere > 10_000.0);
         assert!((entiere - reduite).abs() < 2.0, "{entiere} puis {reduite}");
         assert!(rapide < lent, "{lent:?} puis {rapide:?}");
+    }
+}
+
+#[cfg(test)]
+mod essais_affichage {
+    use eframe::egui;
+    /// Une citation, une puce ou une ligne très longue reste dans la largeur de la fenêtre : elle passe à la ligne.
+    #[test]
+    fn un_long_texte_passe_a_la_ligne() {
+        let long = "mot ".repeat(400);
+        for debut in ["> ", "- ", "1. ", "", "# "] {
+            let ctx = egui::Context::default();
+            super::polices(&ctx);
+            let mut largeur = 0.0;
+            let entree = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 800.0))), ..Default::default() };
+            let _ = ctx.run(entree, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        super::markdown(ui, &format!("{debut}{long}"));
+                        largeur = ui.min_rect().width();
+                    });
+                });
+            });
+            assert!(largeur <= 600.0, "« {debut} » : {largeur}");
+        }
     }
 }

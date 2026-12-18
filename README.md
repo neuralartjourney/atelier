@@ -235,7 +235,7 @@ and more briefly Strata 0.2.32 with Swift Qwen4, LM Studio and `llama-server`. B
   `"Read(C:\\secret\\*)"`. It is a safeguard, not an airtight wall.
 - Data: conversations in `%USERPROFILE%\.atelier\sessions\`, full histories after a summary in `archives\`,
   long command outputs in `sorties\`. Instructions read at the start of every conversation:
-  `%USERPROFILE%\.atelier\ATELIER.md`, then `ATELIER.md`, `AGENTS.md` and `CLAUDE.md` of the project.
+  `%USERPROFILE%\.atelier\ATELIER.md`, then `ATELIER.md` and `AGENTS.md` of the project. Another assistant's files (`CLAUDE.md`) are never read.
 - Tests: `cargo test`. They use a fake server and a fake engine; the real engine is never started.
 
 ## License

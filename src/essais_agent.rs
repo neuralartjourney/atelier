@@ -386,3 +386,15 @@ fn seule_une_demande_de_feu_vert_relance_le_travail() {
     }
     assert_eq!(Config::defaut(std::path::PathBuf::from(".")).point_etape, 0);
 }
+
+#[test]
+fn les_consignes_d_un_autre_assistant_ne_sont_pas_lues() {
+    let d = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("essais").join("consignes");
+    std::fs::create_dir_all(&d).unwrap();
+    for nom in ["CLAUDE.md", "AGENTS.md", "ATELIER.md"] {
+        std::fs::write(d.join(nom), "essai").unwrap();
+    }
+    let lus = fichiers_memoire(&Config::defaut(d.clone()));
+    assert!(lus.contains(&d.join("ATELIER.md")) && lus.contains(&d.join("AGENTS.md")));
+    assert!(lus.iter().all(|p| !p.ends_with("CLAUDE.md")), "{lus:?}");
+}

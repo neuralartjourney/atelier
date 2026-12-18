@@ -251,7 +251,7 @@ défauts sont les bienvenus.
   `"Read(*.env)"`, `"Read(C:\\secret\\*)"`. C'est un garde-fou, pas une cloison étanche.
 - Données : conversations dans `%USERPROFILE%\.atelier\sessions\`, historiques complets après un résumé dans
   `archives\`, sorties de commandes trop longues dans `sorties\`. Consignes lues au début de chaque conversation :
-  `%USERPROFILE%\.atelier\ATELIER.md`, puis `ATELIER.md`, `AGENTS.md` et `CLAUDE.md` du projet.
+  `%USERPROFILE%\.atelier\ATELIER.md`, puis `ATELIER.md` et `AGENTS.md` du projet. Ceux d'un autre assistant (`CLAUDE.md`) ne sont jamais lus.
 - Essais : `cargo test`. Ils utilisent un faux serveur et un faux moteur ; le vrai moteur n'est jamais lancé.
 
 ## Licence
