@@ -1,0 +1,110 @@
+{
+ "version": 1,
+ "modeles": [
+  {
+   "id": "nemochonk-nano-95b-nc-compact",
+   "nom": "NemoChonk Nano 95B non censuré",
+   "note": "Mistral 5 Nano 95B, version non censurée de CreeJee, taille Compact. Outils et lecture d'images. Carte graphique de 8 Go ou plus, 48 Go de mémoire vive, Strata 0.2.36.1 ou plus récent.",
+   "vram_go": 8,
+   "ram_go": 48,
+   "strata_min": "0.2.36.1",
+   "exige": "strata_control/nemochonk_family.py",
+   "dossier": "nemochonk-nano-non-censure",
+   "fichiers": [
+    {
+     "nom": "Concise-NemoChonk-Nano-95B-A7B-Derisked-Compact.strata",
+     "url": "https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata/resolve/main/Concise-NemoChonk-Nano-95B-A7B-Derisked-Compact.strata",
+     "octets": 38153666560,
+     "sha256": "fa989d9e8c55a7103d9ed808192e51ec62c0a8202de128a2aef5e0da6989b2ec"
+    },
+    {
+     "nom": "NemoChonk-Nano-95B-A7B-Vision.strata",
+     "url": "https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata/resolve/main/NemoChonk-Nano-95B-A7B-Vision.strata",
+     "octets": 1742110720,
+     "sha256": "61441ddcea8bba6e78495407f3e85ce6b2d04b9c15a16012b664d32c4b7259bf"
+    },
+    {
+     "nom": "NemoChonk-Nano-95B-A7B-DMTP5.strata",
+     "url": "https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata/resolve/main/NemoChonk-Nano-95B-A7B-DMTP5.strata",
+     "octets": 1075544064,
+     "sha256": "af6e03223b72cf7533fee38bd378751f35c94bb081b6051ea75d68ab227aa86a"
+    },
+    {
+     "nom": "tokenizer/SHA256SUMS.txt",
+     "url": "https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata/resolve/main/tokenizer/SHA256SUMS.txt",
+     "octets": 669,
+     "sha256": "e2e31687d15d432a0db02594a8a87e44be5031652d32481423ff32354e748578"
+    },
+    {
+     "nom": "tokenizer/chat_template.jinja",
+     "url": "https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata/resolve/main/tokenizer/chat_template.jinja",
+     "octets": 3117,
+     "sha256": "e4e23e1b23855c04f60e1b70371cf91e6d1f925e7e720b816a5df4ec5bcbf093"
+    },
+    {
+     "nom": "tokenizer/config.json",
+     "url": "https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata/resolve/main/tokenizer/config.json",
+     "octets": 3408,
+     "sha256": "3fd9a94bfee93cfed66adb442b2913a5d5e63e38f86b3abd17476aa395ce4ef6"
+    },
+    {
+     "nom": "tokenizer/generation_config.json",
+     "url": "https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata/resolve/main/tokenizer/generation_config.json",
+     "octets": 168,
+     "sha256": "cb53cc295b30798eca63e152db641fd89ef51bc06908fb1d99327d1a90998906"
+    },
+    {
+     "nom": "tokenizer/params.json",
+     "url": "https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata/resolve/main/tokenizer/params.json",
+     "octets": 3908,
+     "sha256": "71eac6d54e6636845b090254b840e7950992e0be5ff4a0fe0ef5e8fa03b4a297"
+    },
+    {
+     "nom": "tokenizer/preprocessor_config.json",
+     "url": "https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata/resolve/main/tokenizer/preprocessor_config.json",
+     "octets": 424,
+     "sha256": "68d5667bc45bbb31d39b02bd73f6a566e16876c082246c10c9dda89b66da125e"
+    },
+    {
+     "nom": "tokenizer/tekken.json",
+     "url": "https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata/resolve/main/tokenizer/tekken.json",
+     "octets": 33528416,
+     "sha256": "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c"
+    },
+    {
+     "nom": "tokenizer/tokenizer.json",
+     "url": "https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata/resolve/main/tokenizer/tokenizer.json",
+     "octets": 22176222,
+     "sha256": "d1a79d6979bfe8037c6ef5cb42812ce9e0740261cdcdcd3e42e6e0d7d81547e3"
+    },
+    {
+     "nom": "tokenizer/tokenizer_config.json",
+     "url": "https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata/resolve/main/tokenizer/tokenizer_config.json",
+     "octets": 237,
+     "sha256": "2d171e0b4de9e8064a80bd6a4e3b50e419d32dff0bc2b1a84581bfda941e9347"
+    }
+   ],
+   "installation": [
+    "--family",
+    "nemochonk",
+    "--model",
+    "Compact",
+    "--gguf-dir",
+    "{dossier}\\Concise-NemoChonk-Nano-95B-A7B-Derisked-Compact.strata",
+    "--custom-label",
+    "nemochonk-nc",
+    "--context",
+    "131072",
+    "--port",
+    "8181",
+    "--host",
+    "127.0.0.1",
+    "--no-browser",
+    "--no-start",
+    "--yes"
+   ],
+   "reglage": "strata-nemochonk-custom-nemochonk-nc.json",
+   "nom_affiche": "NemoChonk Nano 95B non censuré"
+  }
+ ]
+}

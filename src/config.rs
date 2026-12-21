@@ -224,7 +224,7 @@ fn est_reglage_strata(p: &Path) -> bool {
 
 /// Le dossier des réglages de Strata : celui du modèle en service s'il vient de Strata, sinon celui retenu
 /// (« strata_dir »).
-fn dossier_strata(cfg: &Config) -> Option<PathBuf> {
+pub fn dossier_strata(cfg: &Config) -> Option<PathBuf> {
     if est_reglage_strata(&cfg.strata_config) {
         return cfg.strata_config.parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf);
     }

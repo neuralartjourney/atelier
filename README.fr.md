@@ -21,6 +21,12 @@ d'abord votre accord.
 - **Revenir en arrière, changer de modèle.** « ↶ revenir ici » sous un de vos messages (ou `/rembobiner`) ramène la
   conversation juste avant lui et le remet dans la zone de saisie ; la version complète reste dans la liste. La
   liste des modèles en bas (ou `/modele`) passe à un autre modèle installé dans Strata, en gardant la conversation.
+- **Télécharger un modèle en un clic.** Au bas de cette même liste, « Voir les modèles à télécharger » lit la liste
+  des modèles conseillés (le fichier `catalogue.json` de ce dépôt). Un clic sur l'un d'eux le télécharge chez son
+  auteur (le téléchargement reprend après une coupure), vérifie l'empreinte de chaque fichier, puis le fait préparer
+  par Strata : il apparaît ensuite parmi les modèles installés. Un modèle trop gros pour la carte graphique, la
+  mémoire vive ou le disque, ou qui demande un Strata plus récent, est grisé avec la raison. Il faut Strata déjà
+  installé ; rien n'est demandé au réseau sans ce clic.
   Un clic droit sur une conversation de la liste (ou `/supprimer`) la met à la corbeille d'Atelier
   (`.atelier\corbeille`), d'où on peut la remettre.
 - **Dans votre langue.** L'interface suit la langue de Windows : français, anglais, espagnol, portugais, italien,

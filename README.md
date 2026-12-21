@@ -19,6 +19,12 @@ anything that writes a file, runs a command or goes on the web asks for your app
 - **Go back, switch model.** "↶ go back here" under any of your messages (or `/rembobiner`) takes the
   conversation back to just before it and puts it in the input box again; the full version stays in the list. The
   model list at the bottom (or `/modele`) switches to another model Strata has installed, keeping the conversation.
+- **Download a model in one click.** At the bottom of that same list, "See the models to download" reads the list
+  of suggested models (the `catalogue.json` file of this repository). A click on one downloads it from its author
+  (the download resumes after a cut), checks the checksum of every file, then has Strata prepare it: it then shows
+  up among the installed models. A model too large for the graphics card, the memory or the disk, or one that needs
+  a newer Strata, is greyed out with the reason. Strata must already be installed; nothing is asked from the
+  network without that click.
   A right-click on a conversation in the list (or `/supprimer`) moves it to Atelier's bin (`.atelier\corbeille`),
   from where it can be put back.
 - **In your language.** The interface follows the language of Windows: English, French, Spanish, Portuguese,

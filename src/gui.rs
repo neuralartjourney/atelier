@@ -52,6 +52,11 @@ enum Action {
     Dictee,
     /// Le bouton de mise à jour : chercher la dernière version, puis l'installer.
     MiseAJour,
+    /// Lire la liste des modèles à télécharger.
+    Catalogue,
+    /// Télécharger et installer ce modèle de la liste.
+    InstallerModele(String),
+    ArreterInstallation,
 }
 
 pub struct Fenetre {
@@ -74,6 +79,8 @@ pub struct Fenetre {
     hauteurs: std::cell::RefCell<Vec<(u64, f32)>>,
     /// Où en est la mise à jour demandée par le bouton.
     maj: Arc<Mutex<crate::maj::Etat>>,
+    /// Les modèles à télécharger, et l'installation en cours.
+    catalogue: Arc<Mutex<crate::catalogue::Suivi>>,
     /// Les listes de gauche, relues sur le disque par un fil à part (avec le dossier qu'elles concernent).
     listes_recues: Arc<Mutex<Option<Listes>>>,
     lecture_en_cours: Arc<std::sync::atomic::AtomicBool>,
@@ -650,6 +657,7 @@ impl Fenetre {
             avant_dictee: String::new(),
             hauteurs: Default::default(),
             maj: Default::default(),
+            catalogue: Default::default(),
             listes_recues: Default::default(),
             lecture_en_cours: Default::default(),
             nb_blocs: 0,
@@ -798,6 +806,19 @@ impl Fenetre {
             }
             if let Etat::Installee(_) = &etat {
                 ui.add(egui::Label::new(petit(t!("Fermez puis rouvrez Atelier pour l'utiliser."), GRIS)).wrap());
+            }
+        }
+        {
+            // l'installation d'un modèle : son avancement, ou son dernier message
+            let (ligne, en_cours, erreur) = {
+                let s = self.catalogue.lock().unwrap();
+                (s.ligne.clone(), s.travail.is_some(), s.erreur)
+            };
+            if !ligne.is_empty() {
+                ui.add(egui::Label::new(petit(&ligne, if erreur { ROUGE } else { GRIS })).wrap());
+                if en_cours && ui.add(egui::Button::new(petit(t!("✕  Arrêter le téléchargement"), GRIS)).frame(false)).clicked() {
+                    actions.push(Action::ArreterInstallation);
+                }
             }
         }
         ui.add_space(6.0);
@@ -1440,6 +1461,34 @@ impl Fenetre {
                             if ui.button(t!("Chercher les modèles de LM Studio et d'Ollama")).clicked() {
                                 actions.push(Action::Commande("/externe".to_string()));
                             }
+                            // les modèles à télécharger : la liste n'est demandée à GitHub que sur un clic
+                            ui.separator();
+                            ui.label(petit(t!("À télécharger"), SOMBRE));
+                            let strata = crate::config::dossier_strata(&self.app.cfg);
+                            let s = self.catalogue.lock().unwrap();
+                            for m in s.modeles.iter().filter(|m| !crate::catalogue::deja_installe(m, strata.as_deref())) {
+                                let titre = t!("⬇  {nom} · {taille} Go", nom = m.nom, taille = (m.octets() as f64 / 1_073_741_824.0).round());
+                                match crate::catalogue::empechement(m, strata.as_deref(), &s.machine) {
+                                    Some(raison) => {
+                                        ui.add_enabled(false, egui::SelectableLabel::new(false, titre)).on_disabled_hover_text(&raison);
+                                        ui.label(petit(&raison, SOMBRE));
+                                    }
+                                    None => {
+                                        let rep = ui.add_enabled(s.travail.is_none(), egui::SelectableLabel::new(false, titre));
+                                        let aide = if m.note.is_empty() { t!("Télécharge ce modèle, vérifie son empreinte et le fait préparer par Strata.").to_string() } else { m.note.clone() };
+                                        if rep.on_hover_text(&aide).on_disabled_hover_text(t!("Une installation est déjà en cours.")).clicked() {
+                                            actions.push(Action::InstallerModele(m.id.clone()));
+                                        }
+                                    }
+                                }
+                            }
+                            if s.lecture {
+                                ui.label(petit(t!("Lecture de la liste…"), SOMBRE));
+                            } else if s.lue && s.modeles.iter().all(|m| crate::catalogue::deja_installe(m, strata.as_deref())) {
+                                ui.label(petit(t!("Tous les modèles proposés sont installés."), SOMBRE));
+                            } else if !s.lue && ui.button(t!("Voir les modèles à télécharger")).clicked() {
+                                actions.push(Action::Catalogue);
+                            }
                         });
                     });
                 });
@@ -1562,6 +1611,19 @@ impl Fenetre {
                         });
                     }
                 }
+            }
+            Action::Catalogue => {
+                let ctx = ctx.clone();
+                crate::catalogue::ouvrir(self.catalogue.clone(), crate::config::dossier_strata(&self.app.cfg), move || ctx.request_repaint());
+            }
+            Action::InstallerModele(id) => {
+                if let Some(strata) = crate::config::dossier_strata(&self.app.cfg) {
+                    let ctx = ctx.clone();
+                    crate::catalogue::lancer(self.catalogue.clone(), &id, strata, move || ctx.request_repaint());
+                }
+            }
+            Action::ArreterInstallation => {
+                self.catalogue.lock().unwrap().arret.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             Action::JoindreImage => {
                 if let Some(fichiers) = rfd::FileDialog::new().set_title(t!("Fichiers à joindre")).set_directory(&self.app.cfg.cwd).pick_files() {

@@ -4,6 +4,7 @@
 mod langue;
 mod images;
 mod maj;
+mod catalogue;
 
 mod agent;
 mod api;
