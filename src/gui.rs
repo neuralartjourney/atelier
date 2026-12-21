@@ -74,6 +74,53 @@ pub struct Fenetre {
     hauteurs: std::cell::RefCell<Vec<(u64, f32)>>,
     /// Où en est la mise à jour demandée par le bouton.
     maj: Arc<Mutex<crate::maj::Etat>>,
+    /// Les listes de gauche, relues sur le disque par un fil à part (avec le dossier qu'elles concernent).
+    listes_recues: Arc<Mutex<Option<Listes>>>,
+    lecture_en_cours: Arc<std::sync::atomic::AtomicBool>,
+    /// Le nombre de blocs au dernier dessin : quand il baisse, les aperçus d'images gardés sont libérés.
+    nb_blocs: usize,
+    /// Le dernier texte reçu de la dictée (pour garder ce que la personne tape pendant qu'elle parle).
+    dicte: String,
+    /// Le message de l'historique rappelé par la flèche du haut.
+    rappel: Option<usize>,
+    /// La recherche dans la conversation (Ctrl+F) : le texte cherché, les blocs trouvés, celui où l'on est.
+    recherche: Option<String>,
+    trouves: Vec<usize>,
+    trouve: usize,
+    recherche_faite: (String, usize),
+    focus_recherche: bool,
+    /// Le bloc à amener à l'écran au prochain dessin.
+    aller_a: std::cell::Cell<Option<usize>>,
+    /// La fermeture pendant un travail : 0 rien, 1 la question est posée, 2 la personne a confirmé.
+    fermeture: u8,
+    occupe_avant: bool,
+    accord_avant: bool,
+    /// La taille de la fenêtre, retenue pour la prochaine ouverture.
+    taille: Option<[f32; 2]>,
+}
+
+/// Le dossier de travail, ses conversations et les autres dossiers connus.
+type Listes = (PathBuf, Vec<session::Resume>, Vec<PathBuf>);
+
+/// Le fichier où la taille de la fenêtre est retenue.
+fn fichier_taille() -> PathBuf {
+    crate::config::dossier_appli().join("fenetre.json")
+}
+
+/// La taille retenue à la dernière fermeture, si elle est raisonnable.
+fn taille_retenue() -> Option<[f32; 2]> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(fichier_taille()).ok()?).ok()?;
+    let (l, h) = (v.get("largeur")?.as_f64()? as f32, v.get("hauteur")?.as_f64()? as f32);
+    ((760.0..=6000.0).contains(&l) && (480.0..=4000.0).contains(&h)).then_some([l, h])
+}
+
+/// Le texte d'un bloc, pour la recherche.
+fn texte_du_bloc(bloc: &Bloc) -> String {
+    match bloc {
+        Bloc::Personne(t) | Bloc::Texte(t) | Bloc::Info(t) | Bloc::Erreur(t) => t.clone(),
+        Bloc::Reflexion { texte, .. } => texte.clone(),
+        Bloc::Outil { resume, apercu, .. } => format!("{resume}\n{apercu}"),
+    }
 }
 
 /// Ce qui change la hauteur d'un bloc : la largeur et le contenu.
@@ -276,11 +323,13 @@ fn style(ctx: &egui::Context) {
 
 // ------------------------------------------------------------------------------------------ texte mis en forme
 
-/// Une ligne avec du **gras** et du `code`.
+/// Une ligne avec du **gras**, de l'*italique* et du `code`.
 fn en_ligne(texte: &str, taille: f32, couleur: Color32, tout_gras: bool) -> egui::text::LayoutJob {
+    let penche = std::cell::Cell::new(false);
     let normal = |gras: bool| egui::TextFormat {
         font_id: if gras { egui::FontId::new(taille, egui::FontFamily::Name("gras".into())) } else { egui::FontId::proportional(taille) },
         color: couleur,
+        italics: penche.get(),
         ..Default::default()
     };
     let code = egui::TextFormat { font_id: egui::FontId::monospace(taille - 1.0), color: BLEU, ..Default::default() };
@@ -312,6 +361,20 @@ fn en_ligne(texte: &str, taille: f32, couleur: Color32, tout_gras: bool) -> egui
                 continue;
             }
         }
+        // *italique* : une étoile seule, collée au mot qu'elle ouvre et à celui qu'elle ferme (« 2 * 3 » n'en est pas)
+        let seule = |j: usize| car[j] == '*' && car.get(j + 1) != Some(&'*') && (j == 0 || car[j - 1] != '*');
+        if !tout_gras && seule(i) {
+            let ferme = penche.get() && i > 0 && !car[i - 1].is_whitespace();
+            let ouvre = !penche.get() && car.get(i + 1).is_some_and(|c| !c.is_whitespace()) && (i + 2..car.len()).any(|j| seule(j) && !car[j - 1].is_whitespace());
+            if ferme || ouvre {
+                if !cour.is_empty() {
+                    job.append(&std::mem::take(&mut cour), 0.0, normal(gras));
+                }
+                penche.set(ouvre);
+                i += 1;
+                continue;
+            }
+        }
         cour.push(car[i]);
         i += 1;
     }
@@ -319,6 +382,37 @@ fn en_ligne(texte: &str, taille: f32, couleur: Color32, tout_gras: bool) -> egui
         job.append(&cour, 0.0, normal(gras));
     }
     job
+}
+
+/// Une ligne de tableau (« | a | b | ») découpée en cases ; None si ce n'en est pas une.
+fn cases(ligne: &str) -> Option<Vec<&str>> {
+    let l = ligne.trim().strip_prefix('|')?;
+    let l = l.strip_suffix('|').unwrap_or(l);
+    Some(l.split('|').map(str::trim).collect())
+}
+
+/// Vrai pour la ligne « |---|:--:| » qui suit l'en-tête d'un tableau.
+fn est_separation(cases: &[&str]) -> bool {
+    !cases.is_empty() && cases.iter().all(|c| c.contains('-') && c.chars().all(|x| matches!(x, '-' | ':' | ' ')))
+}
+
+fn tableau(ui: &mut egui::Ui, numero: usize, tete: &[&str], rangs: &[Vec<&str>]) {
+    let colonne = (ui.available_width() / tete.len().max(1) as f32).clamp(120.0, 360.0);
+    egui::ScrollArea::horizontal().id_salt(("tableau", numero)).show(ui, |ui| {
+        egui::Grid::new(("grille", numero)).striped(true).spacing([18.0, 6.0]).max_col_width(colonne).show(ui, |ui| {
+            for c in tete {
+                ui.add(egui::Label::new(en_ligne(c, 14.0, TEXTE, true)).wrap());
+            }
+            ui.end_row();
+            for rang in rangs {
+                for c in rang {
+                    ui.add(egui::Label::new(en_ligne(c, 14.0, TEXTE, false)).wrap());
+                }
+                ui.end_row();
+            }
+        });
+    });
+    ui.add_space(4.0);
 }
 
 /// Le plus grand côté d'un aperçu d'image gardé en mémoire (points).
@@ -372,7 +466,7 @@ fn texture_image(ctx: &egui::Context, chemin: &std::path::Path) -> Option<egui::
 }
 
 fn bloc_code(ui: &mut egui::Ui, code: &str) {
-    egui::Frame::new()
+    let cadre = egui::Frame::new()
         .fill(Color32::from_rgb(22, 22, 21))
         .stroke(egui::Stroke::new(1.0, BORD))
         .corner_radius(6)
@@ -380,14 +474,25 @@ fn bloc_code(ui: &mut egui::Ui, code: &str) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add(egui::Label::new(RichText::new(code.trim_end()).monospace().color(Color32::from_rgb(200, 215, 235))).wrap());
-        });
+        })
+        .response
+        .rect;
+    // « copier », dans le coin du bloc
+    let coin = egui::Rect::from_min_size(egui::pos2(cadre.right() - 58.0, cadre.top() + 3.0), egui::vec2(54.0, 18.0));
+    if ui.put(coin, egui::Button::new(petit(t!("copier"), SOMBRE)).frame(false)).on_hover_text(t!("Copier ce bloc")).clicked() {
+        ui.ctx().copy_text(code.trim_end().to_string());
+    }
 }
 
-/// Markdown simple : titres, listes, citations, blocs de code.
+/// Markdown simple : titres, listes, citations, tableaux, traits, blocs de code.
 fn markdown(ui: &mut egui::Ui, texte: &str) {
     let mut en_code = false;
     let mut code = String::new();
-    for ligne in texte.lines() {
+    let lignes: Vec<&str> = texte.lines().collect();
+    let mut n = 0;
+    while n < lignes.len() {
+        let ligne = lignes[n];
+        n += 1;
         let rognee = ligne.trim_start();
         if rognee.starts_with("```") {
             if en_code {
@@ -407,16 +512,38 @@ fn markdown(ui: &mut egui::Ui, texte: &str) {
             continue;
         }
         let retrait = ((ligne.len() - rognee.len()) as f32 * 4.0).min(60.0);
-        if let Some(t) = rognee.strip_prefix('#') {
-            let niveau = 1 + t.chars().take_while(|&c| c == '#').count();
+        // un titre : des « # » suivis d'une espace (« #include » ou « #1 » n'en sont pas)
+        let niveau = rognee.chars().take_while(|&c| c == '#').count();
+        if (1..=6).contains(&niveau) && rognee[niveau..].starts_with(' ') {
             let taille = match niveau {
                 1 => 20.0,
                 2 => 17.5,
                 _ => 15.5,
             };
             ui.add_space(4.0);
-            ui.label(en_ligne(t.trim_start_matches('#').trim(), taille, TEXTE, true));
+            ui.add(egui::Label::new(en_ligne(rognee[niveau..].trim(), taille, TEXTE, true)).wrap());
             continue;
+        }
+        // un trait de séparation : « --- »
+        let fin = rognee.trim_end();
+        if fin.len() >= 3 && ['-', '*', '_'].iter().any(|m| fin.chars().all(|c| c == *m)) {
+            ui.add_space(2.0);
+            ui.separator();
+            ui.add_space(2.0);
+            continue;
+        }
+        // un tableau : une ligne d'en-tête, une ligne de tirets, puis les rangs
+        if let (Some(tete), Some(suite)) = (cases(ligne), lignes.get(n).and_then(|l| cases(l))) {
+            if est_separation(&suite) {
+                n += 1;
+                let mut rangs = Vec::new();
+                while let Some(rang) = lignes.get(n).and_then(|l| cases(l)) {
+                    rangs.push(rang);
+                    n += 1;
+                }
+                tableau(ui, n, &tete, &rangs);
+                continue;
+            }
         }
         if let Some(c) = rognee.strip_prefix("> ") {
             ui.horizontal_top(|ui| {
@@ -449,7 +576,8 @@ fn markdown(ui: &mut egui::Ui, texte: &str) {
     }
 }
 
-fn diff(ui: &mut egui::Ui, lignes: &[LigneDiff], max: usize) {
+/// `entier` : les longues lignes passent à la ligne au lieu d'être coupées (demande d'accord : on doit tout voir).
+fn diff(ui: &mut egui::Ui, lignes: &[LigneDiff], max: usize, entier: bool) {
     egui::Frame::new()
         .fill(Color32::from_rgb(22, 22, 21))
         .stroke(egui::Stroke::new(1.0, BORD))
@@ -473,7 +601,8 @@ fn diff(ui: &mut egui::Ui, lignes: &[LigneDiff], max: usize) {
                 if let Some(f) = fond {
                     r = r.background_color(f);
                 }
-                ui.add(egui::Label::new(r).truncate());
+                let ligne = egui::Label::new(r);
+                ui.add(if entier { ligne.wrap() } else { ligne.truncate() });
             }
             if lignes.len() > max {
                 ui.label(RichText::new(t!("      … {n} lignes de plus", n = lignes.len() - max)).monospace().color(SOMBRE));
@@ -501,6 +630,10 @@ impl Fenetre {
     fn nouvelle(cc: &eframe::CreationContext<'_>, app: App, image: Option<PathBuf>, erreur_image: Arc<Mutex<Option<String>>>) -> Fenetre {
         polices(&cc.egui_ctx);
         style(&cc.egui_ctx);
+        Fenetre::vide(app, image, erreur_image)
+    }
+
+    fn vide(app: App, image: Option<PathBuf>, erreur_image: Arc<Mutex<Option<String>>>) -> Fenetre {
         Fenetre {
             app,
             texte: String::new(),
@@ -517,17 +650,87 @@ impl Fenetre {
             avant_dictee: String::new(),
             hauteurs: Default::default(),
             maj: Default::default(),
+            listes_recues: Default::default(),
+            lecture_en_cours: Default::default(),
+            nb_blocs: 0,
+            dicte: String::new(),
+            rappel: None,
+            recherche: None,
+            trouves: Vec::new(),
+            trouve: 0,
+            recherche_faite: (String::new(), 0),
+            focus_recherche: false,
+            aller_a: Default::default(),
+            fermeture: 0,
+            occupe_avant: false,
+            accord_avant: false,
+            taille: None,
         }
     }
 
+    /// Les listes de gauche. Le disque est lu par un fil à part : relire des dizaines de conversations pendant un
+    /// dessin faisait saccader la fenêtre toutes les trois secondes.
     fn relire_listes(&mut self) {
-        if self.listes_lues.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+        use std::sync::atomic::Ordering;
+        if let Some((dossier, conversations, dossiers)) = self.listes_recues.lock().unwrap().take() {
+            if dossier == self.app.cfg.cwd {
+                self.conversations = conversations;
+                self.dossiers = dossiers;
+            } else {
+                self.listes_lues = None;
+            }
+        }
+        if self.listes_lues.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) || self.lecture_en_cours.swap(true, Ordering::Relaxed) {
             return;
         }
         self.listes_lues = Some(Instant::now());
-        self.conversations = session::lister(&self.app.cfg.cwd).into_iter().take(40).collect();
-        let ici = tools::cle(&self.app.cfg.cwd);
-        self.dossiers = session::dossiers_connus().into_iter().filter(|d| tools::cle(d) != ici).take(12).collect();
+        let (cwd, recues, en_cours) = (self.app.cfg.cwd.clone(), self.listes_recues.clone(), self.lecture_en_cours.clone());
+        let lire = move || {
+            let conversations: Vec<session::Resume> = session::lister(&cwd).into_iter().take(40).collect();
+            let ici = tools::cle(&cwd);
+            let dossiers: Vec<PathBuf> = session::dossiers_connus().into_iter().filter(|d| tools::cle(d) != ici).take(12).collect();
+            *recues.lock().unwrap() = Some((cwd, conversations, dossiers));
+            en_cours.store(false, Ordering::Relaxed);
+        };
+        std::thread::spawn(lire);
+    }
+
+    /// Les blocs où se trouve le texte cherché (recalculés seulement quand la recherche ou la conversation change).
+    fn chercher(&mut self) {
+        let Some(voulu) = self.recherche.clone() else { return };
+        let etat = (voulu.to_lowercase(), self.app.blocs.len());
+        if etat == self.recherche_faite {
+            return;
+        }
+        self.trouves = if etat.0.trim().is_empty() {
+            Vec::new()
+        } else {
+            self.app.blocs.iter().enumerate().filter(|(_, e)| texte_du_bloc(&e.bloc).to_lowercase().contains(&etat.0)).map(|(i, _)| i).collect()
+        };
+        let nouvelle = etat.0 != self.recherche_faite.0;
+        self.recherche_faite = etat;
+        if nouvelle {
+            // on part de la fin : ce qu'on cherche est le plus souvent récent
+            self.trouve = self.trouves.len().saturating_sub(1);
+            self.aller_a.set(self.trouves.last().copied());
+        }
+        self.trouve = self.trouve.min(self.trouves.len().saturating_sub(1));
+    }
+
+    /// Passe au résultat suivant (ou précédent) de la recherche.
+    fn resultat_suivant(&mut self, pas: isize) {
+        let n = self.trouves.len() as isize;
+        if n > 0 {
+            self.trouve = ((self.trouve as isize + pas).rem_euclid(n)) as usize;
+            self.aller_a.set(self.trouves.get(self.trouve).copied());
+        }
+    }
+
+    /// Retient la taille de la fenêtre pour la prochaine ouverture.
+    fn retenir_taille(&self) {
+        if let (Some([l, h]), None) = (self.taille, &self.image) {
+            let _ = std::fs::write(fichier_taille(), serde_json::json!({"largeur": l, "hauteur": h}).to_string());
+        }
     }
 
     fn menu(&self) -> Vec<(&'static str, &'static str)> {
@@ -826,14 +1029,21 @@ impl Fenetre {
                 });
                 ui.add_space(4.0);
             }
-            Bloc::Texte(t) => markdown(ui, t.trim_end()),
+            Bloc::Texte(t) => {
+                markdown(ui, t.trim_end());
+                // une vraie réponse (pas une phrase entre deux actions) se copie d'un clic
+                if t.len() > 200 && ui.add(egui::Button::new(petit(t!("copier"), SOMBRE)).frame(false)).on_hover_text(t!("Copier cette réponse")).clicked() {
+                    ui.ctx().copy_text(t.trim_end().to_string());
+                }
+            }
             Bloc::Reflexion { texte, debut, secondes } => {
                 let titre = match secondes {
                     Some(s) => t!("A réfléchi {s} s", s = s),
                     None => t!("Réfléchit… {s} s", s = debut.elapsed().as_secs()),
                 };
                 egui::CollapsingHeader::new(RichText::new(titre).color(VIOLET).size(13.5).italics())
-                    .id_salt(("reflexion", numero))
+                    // (« /reflexion » change l'identifiant : les blocs déjà affichés s'ouvrent ou se referment aussi)
+                    .id_salt(("reflexion", numero, self.app.montrer_reflexion))
                     .default_open(self.app.montrer_reflexion)
                     .show(ui, |ui| {
                         ui.add(egui::Label::new(RichText::new(texte.trim()).color(GRIS).size(13.5).italics()).wrap());
@@ -847,12 +1057,13 @@ impl Fenetre {
                 };
                 let ligne = |ui: &mut egui::Ui| {
                     ui.label(RichText::new(puce).color(c).size(12.0));
-                    ui.add(egui::Label::new(RichText::new(resume).color(GRIS).size(13.5)).truncate());
+                    // la ligne est coupée à la largeur : le texte entier se lit en posant la souris dessus
+                    ui.add(egui::Label::new(RichText::new(resume).color(GRIS).size(13.5)).truncate()).on_hover_text(resume.as_str());
                 };
                 match vue {
                     Vue::Diff { lignes, ajouts, retraits } => {
                         let titre = format!("{puce}  {resume}    +{ajouts} −{retraits}");
-                        egui::CollapsingHeader::new(RichText::new(titre).color(GRIS).size(13.5)).id_salt(("diff", numero)).default_open(lignes.len() <= 14).show(ui, |ui| diff(ui, lignes, 60));
+                        egui::CollapsingHeader::new(RichText::new(titre).color(GRIS).size(13.5)).id_salt(("diff", numero)).default_open(lignes.len() <= 14).show(ui, |ui| diff(ui, lignes, 60, false));
                     }
                     Vue::Taches(t) => {
                         ui.horizontal(ligne);
@@ -882,7 +1093,10 @@ impl Fenetre {
                         if !apercu.is_empty() {
                             ui.horizontal(|ui| {
                                 ui.add_space(18.0);
-                                ui.add(egui::Label::new(petit(apercu, if *etat == EtatOutil::Echec { ROUGE } else { SOMBRE })).truncate());
+                                // une erreur se lit en entier ; un résultat normal tient sur une ligne
+                                let echec = *etat == EtatOutil::Echec;
+                                let texte = egui::Label::new(petit(apercu, if echec { ROUGE } else { SOMBRE }));
+                                ui.add(if echec { texte.wrap() } else { texte.truncate() }).on_hover_text(apercu.as_str());
                             });
                         }
                     }
@@ -915,6 +1129,8 @@ impl Fenetre {
                     } else {
                         ui.add_space(10.0);
                         let mut rang = 0;
+                        let cible = self.aller_a.take();
+                        let surligne = self.recherche.as_ref().and_then(|_| self.trouves.get(self.trouve)).copied();
                         for (i, e) in self.app.blocs.iter().enumerate() {
                             if matches!(e.bloc, Bloc::Personne(_)) {
                                 rang += 1;
@@ -924,12 +1140,19 @@ impl Fenetre {
                             if let Some(h) = connue {
                                 let haut = ui.cursor().top();
                                 let vue = ui.clip_rect().expand(400.0);
-                                if haut + h < vue.top() || haut > vue.bottom() {
+                                if cible != Some(i) && (haut + h < vue.top() || haut > vue.bottom()) {
                                     ui.allocate_space(egui::vec2(largeur, h));
                                     continue;
                                 }
                             }
-                            let h = ui.push_id(i, |ui| self.bloc(ui, i, &e.bloc, rang, actions)).response.rect.height();
+                            let place = ui.push_id(i, |ui| self.bloc(ui, i, &e.bloc, rang, actions)).response.rect;
+                            if cible == Some(i) {
+                                ui.scroll_to_rect(place, Some(egui::Align::Center));
+                            }
+                            if surligne == Some(i) {
+                                ui.painter().rect_stroke(place.expand(4.0), 6, egui::Stroke::new(1.0, JAUNE), egui::StrokeKind::Outside);
+                            }
+                            let h = place.height();
                             let mut hauteurs = self.hauteurs.borrow_mut();
                             let n = hauteurs.len().max(i + 1);
                             hauteurs.resize(n, (0, 0.0));
@@ -952,11 +1175,13 @@ impl Fenetre {
             match &a.demande.vue {
                 Vue::Diff { lignes, ajouts, retraits } => {
                     ui.label(petit(format!("{}    +{ajouts} −{retraits}", a.demande.detail), GRIS));
-                    egui::ScrollArea::vertical().id_salt("accord-diff").max_height(220.0).show(ui, |ui| diff(ui, lignes, 200));
+                    let haut = (ui.ctx().screen_rect().height() * 0.45).max(220.0);
+                    egui::ScrollArea::vertical().id_salt("accord-diff").max_height(haut).show(ui, |ui| diff(ui, lignes, 5000, true));
                 }
                 _ => {
                     let (commande, explication) = a.demande.detail.split_once("\n\n").unwrap_or((a.demande.detail.as_str(), ""));
-                    egui::ScrollArea::vertical().id_salt("accord-detail").max_height(160.0).show(ui, |ui| bloc_code(ui, commande));
+                    let haut = (ui.ctx().screen_rect().height() * 0.4).max(160.0);
+                    egui::ScrollArea::vertical().id_salt("accord-detail").max_height(haut).show(ui, |ui| bloc_code(ui, commande));
                     if !explication.is_empty() {
                         ui.add(egui::Label::new(petit(explication, GRIS)).wrap());
                     }
@@ -1105,6 +1330,20 @@ impl Fenetre {
                                 if entree {
                                     self.texte = menu[choisi].0.to_string();
                                 }
+                            } else if haut || bas {
+                                // zone vide (ou message tout juste rappelé) : les flèches parcourent les messages déjà envoyés
+                                let passes = &self.app.historique;
+                                let en_cours = self.rappel.filter(|n| passes.get(*n).is_some_and(|t| *t == self.texte));
+                                if !passes.is_empty() && (self.texte.is_empty() || en_cours.is_some()) {
+                                    let n = match (en_cours, haut) {
+                                        (None, true) => Some(passes.len() - 1),
+                                        (None, false) => None,
+                                        (Some(n), true) => Some(n.saturating_sub(1)),
+                                        (Some(n), false) => (n + 1 < passes.len()).then_some(n + 1),
+                                    };
+                                    self.texte = n.and_then(|n| passes.get(n)).cloned().unwrap_or_default();
+                                    self.rappel = n;
+                                }
                             }
                             if entree {
                                 // Ctrl+Entrée pendant le travail : envoyer maintenant
@@ -1214,6 +1453,11 @@ impl Fenetre {
     fn appliquer(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::Envoyer => {
+                // envoyer finit la dictée : sinon la suite de la phrase reviendrait s'écrire dans la zone vidée
+                if self.dictee.active() {
+                    self.dictee.annuler();
+                    self.dicte.clear();
+                }
                 let texte = std::mem::take(&mut self.texte);
                 if texte.trim().is_empty() {
                     return;
@@ -1282,6 +1526,7 @@ impl Fenetre {
                 match self.dictee.basculer(&self.app.cfg) {
                     Ok(()) => {
                         if commence && self.dictee.active() {
+                            self.dicte.clear();
                             self.avant_dictee = self.texte.clone();
                             if !self.avant_dictee.is_empty() && !self.avant_dictee.ends_with(char::is_whitespace) {
                                 self.avant_dictee.push(' ');
@@ -1325,7 +1570,16 @@ impl Fenetre {
             }
             Action::Montrer(chemin) => {
                 let p = tools::resoudre(&self.app.cfg, &chemin);
-                let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+                let mut explorateur = std::process::Command::new("explorer");
+                // le chemin entre guillemets, écrit tel quel : sinon un nom avec une espace ou une virgule ouvre le mauvais dossier
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    explorateur.raw_arg(format!("/select,\"{}\"", p.display()));
+                }
+                #[cfg(not(windows))]
+                explorateur.arg(&p);
+                let _ = explorateur.spawn();
             }
             Action::Completer(c) => {
                 self.texte = format!("{c} ");
@@ -1414,6 +1668,66 @@ impl eframe::App for Fenetre {
         if self.app.quitter {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        // la taille de la fenêtre, retenue pour la prochaine fois
+        let (place, hors_norme, ferme) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.inner_rect, v.maximized == Some(true) || v.minimized == Some(true) || v.fullscreen == Some(true), v.close_requested())
+        });
+        if let (Some(r), false) = (place, hors_norme) {
+            self.taille = Some([r.width(), r.height()]);
+        }
+        // fermer pendant un travail : la personne confirme d'abord
+        if ferme {
+            if self.app.occupe && self.fermeture != 2 && self.image.is_none() && !self.app.quitter {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.fermeture = 1;
+            } else {
+                self.retenir_taille();
+            }
+        }
+        if self.fermeture == 1 && !self.app.occupe {
+            self.fermeture = 0;
+        }
+        if self.fermeture == 1 {
+            let mut choix = None;
+            egui::Window::new(t!("Un travail est en cours")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(t!("Si vous fermez Atelier maintenant, le travail en cours s'arrête là."));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button(t!("Continuer le travail")).clicked() {
+                        choix = Some(0);
+                    }
+                    if ui.button(t!("Fermer quand même")).clicked() {
+                        choix = Some(2);
+                    }
+                });
+            });
+            if let Some(c) = choix {
+                self.fermeture = c;
+                if c == 2 {
+                    self.retenir_taille();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        // la barre des tâches clignote quand Atelier attend la personne (accord demandé, travail fini) et qu'elle regarde ailleurs
+        let demande = self.app.accord.is_some();
+        if self.image.is_none() && !ctx.input(|i| i.focused) && ((demande && !self.accord_avant) || (self.occupe_avant && !self.app.occupe)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+        self.accord_avant = demande;
+        self.occupe_avant = self.app.occupe;
+        // une conversation effacée, reprise ou ramenée en arrière : les aperçus d'images gardés en mémoire sont libérés
+        if self.app.blocs.len() < self.nb_blocs {
+            ctx.data_mut(|d| d.remove_by_type::<Option<egui::TextureHandle>>());
+            self.recherche_faite = (String::new(), 0);
+        }
+        self.nb_blocs = self.app.blocs.len();
+        // une dictée oubliée s'arrête d'elle-même
+        if matches!(&self.dictee.etat, crate::voix::Etat::Enregistre(debut) if debut.elapsed() > Duration::from_secs(300)) {
+            let _ = self.dictee.basculer(&self.app.cfg);
+        }
+        self.chercher();
         self.relire_listes();
         // Des fichiers déposés dans la fenêtre sont joints au message en cours d'écriture.
         let deposes: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
@@ -1449,15 +1763,28 @@ impl eframe::App for Fenetre {
         // le texte dicté s'écrit pendant qu'on parle, au bout de ce qui était déjà écrit
         if let Some(ev) = self.dictee.relever() {
             match ev {
-                crate::voix::Evenement::Partiel(t) => {
+                crate::voix::Evenement::Partiel(t) | crate::voix::Evenement::Final(Ok(t)) => {
+                    // ce que la personne a tapé ou corrigé pendant qu'elle parlait est gardé : le texte dicté se
+                    // remplace lui-même, pas le reste
+                    if self.texte != format!("{}{}", self.avant_dictee, self.dicte) {
+                        self.avant_dictee = match self.texte.strip_suffix(self.dicte.as_str()) {
+                            Some(debut) if !self.dicte.is_empty() => debut.to_string(),
+                            _ if self.texte.is_empty() || self.texte.ends_with(char::is_whitespace) => self.texte.clone(),
+                            _ => format!("{} ", self.texte),
+                        };
+                    }
                     self.texte = format!("{}{}", self.avant_dictee, t);
-                }
-                crate::voix::Evenement::Final(Ok(t)) => {
-                    self.texte = format!("{}{}", self.avant_dictee, t);
-                    self.focus_voulu = true;
+                    self.dicte = t;
+                    if !self.dictee.active() {
+                        self.dicte.clear();
+                        self.focus_voulu = true;
+                    }
                 }
                 crate::voix::Evenement::Final(Err(e)) => {
-                    self.texte = self.avant_dictee.trim_end().to_string();
+                    if self.texte == format!("{}{}", self.avant_dictee, self.dicte) {
+                        self.texte = self.avant_dictee.trim_end().to_string();
+                    }
+                    self.dicte.clear();
                     self.app.note = Some((e, Instant::now()));
                 }
             }
@@ -1466,12 +1793,31 @@ impl eframe::App for Fenetre {
         if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
             actions.push(Action::Dictee);
         }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
+            // Ctrl+F : chercher dans la conversation
+            self.recherche.get_or_insert_with(String::new);
+            self.focus_recherche = true;
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            // Échap ferme d'abord ce qui est ouvert ; il n'interrompt le travail que s'il n'y a rien d'autre à fermer
+            let liste_ouverte = ctx.memory(|m| m.any_popup_open());
             if self.dictee.active() {
                 self.dictee.annuler();
-                self.texte = self.avant_dictee.trim_end().to_string();
+                if self.texte == format!("{}{}", self.avant_dictee, self.dicte) {
+                    self.texte = self.avant_dictee.trim_end().to_string();
+                }
+                self.dicte.clear();
+            } else if self.fermeture == 1 {
+                self.fermeture = 0;
+            } else if liste_ouverte {
+                // la liste déroulante se ferme d'elle-même
+            } else if self.recherche.is_some() {
+                self.recherche = None;
+                self.focus_voulu = true;
             } else if self.app.accord.is_some() {
                 actions.push(Action::Accord(Decision::Non));
+            } else if !self.menu().is_empty() {
+                self.texte.clear();
             } else if self.app.occupe {
                 actions.push(Action::Interrompre);
             }
@@ -1495,6 +1841,48 @@ impl eframe::App for Fenetre {
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(en_ligne(titre.as_deref().unwrap_or(t!("Nouvelle conversation")), 14.5, TEXTE, true)).truncate());
             });
+            // la recherche dans la conversation (Ctrl+F)
+            let mut pas = 0isize;
+            let mut fermer = false;
+            if let Some(voulu) = self.recherche.as_mut() {
+                ui.horizontal(|ui| {
+                    let champ = ui.add(egui::TextEdit::singleline(voulu).hint_text(t!("Chercher dans la conversation")).desired_width(260.0));
+                    if self.focus_recherche {
+                        champ.request_focus();
+                        self.focus_recherche = false;
+                    }
+                    if champ.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        pas = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
+                        champ.request_focus();
+                    }
+                    let compte = if self.trouves.is_empty() {
+                        if voulu.trim().is_empty() {
+                            String::new()
+                        } else {
+                            t!("rien trouvé").to_string()
+                        }
+                    } else {
+                        format!("{} / {}", self.trouve + 1, self.trouves.len())
+                    };
+                    ui.label(petit(compte, GRIS));
+                    if ui.small_button("↑").on_hover_text(t!("Résultat précédent (Maj+Entrée)")).clicked() {
+                        pas = -1;
+                    }
+                    if ui.small_button("↓").on_hover_text(t!("Résultat suivant (Entrée)")).clicked() {
+                        pas = 1;
+                    }
+                    if ui.small_button("✕").on_hover_text(t!("Fermer la recherche (Échap)")).clicked() {
+                        fermer = true;
+                    }
+                });
+            }
+            if pas != 0 {
+                self.resultat_suivant(pas);
+            }
+            if fermer {
+                self.recherche = None;
+                self.focus_voulu = true;
+            }
         });
         egui::CentralPanel::default().frame(centre).show(ctx, |ui| {
             self.discussion(ui, &mut actions);
@@ -1522,9 +1910,11 @@ pub fn ouvrir(mut app: App, image: Option<PathBuf>) -> i32 {
         // image de contrôle avec une demande : elle part dès que le moteur répond, pour photographier la réponse
         app.surveiller_serveur();
     }
+    // la taille de la dernière fois (l'image de contrôle garde toujours la même)
+    let taille = if controle { None } else { taille_retenue() }.unwrap_or([1320.0, 820.0]);
     let mut fenetre = egui::ViewportBuilder::default()
         .with_title("Atelier")
-        .with_inner_size([1320.0, 820.0])
+        .with_inner_size(taille)
         .with_min_inner_size([760.0, 480.0])
         .with_drag_and_drop(true)
         .with_icon(icone());
@@ -1554,11 +1944,9 @@ mod essais {
     use super::*;
 
     fn fenetre_d_essai(app: App) -> Fenetre {
-        Fenetre {
-            app, texte: String::new(), image: None, dessins: 0, image_demandee: false, erreur_image: Default::default(), conversations: Vec::new(),
-            dossiers: Vec::new(), listes_lues: None, choix_menu: 0, focus_voulu: false, dictee: crate::voix::Dictee::nouvelle(),
-            avant_dictee: String::new(), hauteurs: Default::default(), maj: Default::default(),
-        }
+        let mut f = Fenetre::vide(app, None, Default::default());
+        f.focus_voulu = false;
+        f
     }
 
     /// Une image de 1000 sur 800, la souris au milieu de la conversation, avec ou sans un cran de molette.

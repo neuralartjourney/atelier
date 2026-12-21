@@ -16,6 +16,8 @@ pub fn strata_config_defaut() -> PathBuf {
 }
 /// Temps laissé au moteur pour charger le modèle avant de déclarer un échec.
 pub const DELAI_MOTEUR_S: u64 = 600;
+/// La taille de mémoire supposée pour le modèle d'un autre programme qui ne la dit pas.
+pub const CONTEXTE_EXTERNE_SUPPOSE: u64 = 32_768;
 pub const PORT_DEFAUT: u64 = 8181;
 /// Aucun arrêt d'office : l'assistant va au bout de la demande, même si la personne s'absente.
 pub const POINT_ETAPE_DEFAUT: u32 = 0;
@@ -118,6 +120,12 @@ pub struct Config {
     pub ecran: bool,
     /// Le modèle en service sait lire les images (dit par le serveur).
     pub images: bool,
+    /// Le serveur a dit s'il lit les images. Un autre programme (LM Studio, Ollama) ne le dit pas toujours.
+    pub images_connu: bool,
+    /// Pour le modèle d'un autre programme : la taille de sa mémoire (« external_max_context ») et s'il lit les
+    /// images (« external_vision »), quand la personne les donne elle-même.
+    pub externe_contexte: Option<u64>,
+    pub externe_vision: Option<bool>,
     /// Langue de l'interface demandée dans les réglages (« language »), s'il y en a une.
     pub langue: Option<String>,
     /// La dictée : le programme whisper.cpp (« voice_exe », whisper-cli.exe), son modèle (« voice_model », un .bin)
@@ -155,7 +163,17 @@ impl Config {
 
     /// L'adresse du serveur d'images (celle de ComfyUI par défaut).
     pub fn adresse_images(&self) -> String {
-        self.image_url.clone().unwrap_or_else(|| "http://127.0.0.1:8188".to_string())
+        if let Some(u) = &self.image_url {
+            return u.clone();
+        }
+        // sans adresse réglée : le port donné à la commande (« --port 8190 »), sinon celui de ComfyUI
+        let port = self
+            .image_cmd
+            .as_ref()
+            .and_then(|c| c.iter().position(|a| a == "--port").and_then(|i| c.get(i + 1)))
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(8188);
+        format!("http://127.0.0.1:{port}")
     }
 }
 
@@ -407,6 +425,9 @@ impl Config {
             langue: None,
             ecran: false,
             images: false,
+            images_connu: false,
+            externe_contexte: None,
+            externe_vision: None,
             voix_exe: None,
             voix_modele: None,
             voix_langue: None,
@@ -506,11 +527,22 @@ impl Config {
         self.base_url = adresse.trim_end_matches('/').to_string();
         self.model = modele.to_string();
         self.nom_affiche = format!("{} · {programme}", nom_court(modele));
-        self.max_context = CONTEXTE_DEFAUT;
+        // tant que le programme n'a pas dit la vraie taille, une valeur prudente (voir `details_externes`)
+        self.max_context = self.externe_contexte.unwrap_or(CONTEXTE_EXTERNE_SUPPOSE);
+        self.images_connu = false;
         self.moteur_auto = false;
         self.moteur_cmd = None;
         self.moteur_cwd = None;
         self.externe = Some(programme.to_string());
+    }
+
+    /// Vrai si le modèle en service lit les images. Pour un autre programme qui ne le dit pas, on suppose que oui :
+    /// c'est à la personne de choisir un modèle qui voit, ou de régler « external_vision ».
+    pub fn lit_les_images(&self) -> bool {
+        if self.externe.is_some() {
+            return self.externe_vision.unwrap_or(!self.images_connu || self.images);
+        }
+        self.images
     }
 
     /// La clé à envoyer au serveur, dans l'ordre : réglage d'Atelier « api_key », variable STRATA_API_KEY, réglage
@@ -658,6 +690,12 @@ impl Config {
         }
         if let Some(l) = v.get("language").and_then(Value::as_str).filter(|l| !l.trim().is_empty()) {
             self.langue = Some(l.trim().to_string());
+        }
+        if let Some(n) = v.get("external_max_context").and_then(Value::as_u64).filter(|n| *n >= 1024) {
+            self.externe_contexte = Some(n);
+        }
+        if let Some(b) = v.get("external_vision").and_then(Value::as_bool) {
+            self.externe_vision = Some(b);
         }
         if let Some(e) = v.get("external_engine").filter(|e| e.is_object()) {
             let texte = |cle: &str| e.get(cle).and_then(Value::as_str).unwrap_or("").trim().to_string();

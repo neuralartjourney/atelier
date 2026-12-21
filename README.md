@@ -174,12 +174,15 @@ Atelier can let the model look at your screen and use the mouse and keyboard, fo
 it takes a screenshot, clicks at a point of the image, and types. This is off by default. To turn it on, start
 Atelier with `--screen` or put `"screen_control": true` in the settings.
 
-- Every gesture asks for your approval, and the request says which window it targets. "Yes, and don't ask again"
-  remembers one program for the session (`Screen(notepad.exe)` in the `permissions` settings does it for good).
+- Every gesture asks for your approval, even in "allow everything" mode, and the request says which window it
+  targets. "Yes, and don't ask again" remembers one program for the session (`Screen(notepad.exe)` in the
+  `permissions` settings does it for good). Keys that leave the program (Windows key, Alt+Tab) are always shown,
+  and typing stops if another window comes to the front.
 - The model can never click or type in Atelier's own window, so it cannot answer its own approval requests.
 - It only works in the window (not with `--terminal` or `-p`), on the main screen.
 - A screenshot shows the model everything that is on the screen, and the titles of the open windows. It stays on
-  your computer, like the rest.
+  your computer as long as the model runs there; if you pointed `base_url` at another computer, it is sent there,
+  like the rest of the conversation.
 - How well this works depends on the model: it needs a model that reads images, and a local model may miss small
   targets. Photographing one window (`window`) gives it a sharper image than the whole screen.
 
@@ -267,6 +270,18 @@ and more briefly Strata 0.2.32 with Swift Qwen4, LM Studio and `llama-server`. B
   command's output (the rest is kept in a file); a file larger than 262144 bytes is read in pieces; the file list
   stops at 100 and the search at 250 results; the conversation is summarized automatically when it nears the
   model's memory: the latest exchanges and the current request stay unchanged.
+- Reading outside the project: the assistant reads freely in the working folder. For a file elsewhere on the
+  computer or on a network share, it asks for your approval (once per folder if you wish), unless you wrote that
+  path yourself in your message. Changing `.git`, `.atelier`, `ATELIER.md` or `AGENTS.md` always asks.
+- Safety copies: before replacing or changing a file, Atelier keeps a copy in `%USERPROFILE%\.atelier\copies\`
+  for 30 days. `/annuler` (`/undo`) reverts the last change of the session.
+- Background commands: the assistant can start a long command (a server, a build) without waiting for it, then read
+  its output or stop it (`Background` tool). They stop when Atelier closes.
+- In the window: Ctrl+F searches the conversation, the up arrow recalls your last messages, "copier" copies an
+  answer or a code block, and the window size is remembered.
+- With LM Studio or Ollama, Atelier reads the context size of the loaded model and whether it reads images. When
+  that is not possible it assumes 32768 tokens; `external_max_context` and `external_vision` (true or false) in
+  `settings.json` let you state them yourself.
 - Settings, in `%USERPROFILE%\.atelier\settings.json` or `.atelier\settings.json` in a project: `strata_config`,
   `language`, `screen_control`, `base_url`, `model`, `effort`, `mode`, `max_tokens`, `permissions` (`allow` and `deny`, for example
   `"Shell(git status*)"`), `auto_engine`, `engine_command`, `engine_cwd`, `busy_processes`,

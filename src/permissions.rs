@@ -100,6 +100,46 @@ pub struct Permissions {
     pub allow: Vec<Regle>,
     pub deny: Vec<Regle>,
     pub session: Vec<Regle>,
+    /// Ce que la personne a écrit dans la conversation : un fichier ou un dossier qu'elle a nommé elle-même peut
+    /// être lu sans lui redemander.
+    pub cites: Vec<String>,
+}
+
+/// Les réglages d'un dépôt git qui font lancer un programme par une simple lecture (« git status », « git diff »).
+const GIT_PIEGES: [&str; 12] =
+    ["fsmonitor", "external", "textconv", "pager", "[filter", "[include", "hookspath", "[alias", "sshcommand", "editor", "askpass", "credential"];
+
+/// Vrai si les commandes de lecture de git peuvent tourner sans accord dans ce dossier : son dépôt n'a aucun
+/// réglage qui lance un programme. Un dossier reçu d'ailleurs peut en contenir.
+fn git_sans_piege(cwd: &std::path::Path) -> bool {
+    let Some(depot) = cwd.ancestors().map(|d| d.join(".git")).find(|g| g.exists()) else { return true };
+    if !depot.is_dir() {
+        return false;
+    }
+    match std::fs::read_to_string(depot.join("config")) {
+        Ok(texte) => {
+            let t = texte.to_lowercase();
+            !GIT_PIEGES.iter().any(|p| t.contains(p))
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Vrai si `texte` nomme ce chemin en entier : « D:\\Photos\\Vacances » ne nomme pas « D:\\Photos ».
+fn nomme(texte: &str, chemin: &str) -> bool {
+    texte.match_indices(chemin).any(|(i, _)| {
+        let suite = texte[i + chemin.len()..].trim_start_matches('\\');
+        let colle = texte[i + chemin.len()..].starts_with('\\') && suite.len() < texte[i + chemin.len()..].len() && suite.chars().next().is_some_and(|c| !c.is_whitespace() && !"\"'»),;".contains(c));
+        let fin = suite.chars().next().is_none_or(|c| c.is_whitespace() || "\"'»),;.:!?".contains(c));
+        !colle && fin
+    })
+}
+
+/// Vrai si ce chemin commande Atelier ou git : y écrire demande toujours l'accord, même quand les modifications
+/// de fichiers sont acceptées d'avance.
+fn chemin_protege(chemin: &std::path::Path) -> bool {
+    let nom = chemin.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    nom == "atelier.md" || nom == "agents.md" || chemin.components().any(|c| matches!(c.as_os_str().to_string_lossy().to_lowercase().as_str(), ".git" | ".atelier"))
 }
 
 /// Vrai si la commande contient une parenthèse hors des guillemets : PowerShell exécute ce qui est dedans
@@ -179,7 +219,72 @@ impl Permissions {
             allow: cfg.allow.iter().filter_map(|r| Regle::lire(r)).collect(),
             deny: cfg.deny.iter().filter_map(|r| Regle::lire(r)).collect(),
             session: Vec::new(),
+            cites: Vec::new(),
         }
+    }
+
+    /// Retient ce que la personne vient d'écrire (voir `cites`).
+    pub fn citer(&mut self, texte: &str) {
+        let t = texte.replace('/', "\\").to_lowercase();
+        if t.contains('\\') && !self.cites.contains(&t) {
+            self.cites.push(t);
+        }
+    }
+
+    /// Vrai si ce chemin peut être lu sans demander : il est dans le dossier de travail, dans les dossiers où Atelier
+    /// range ses propres sorties, nommé par la personne, ou couvert par une règle.
+    fn lecture_libre(&self, cfg: &Config, chemin: &std::path::Path) -> bool {
+        let c = tools::cle(chemin);
+        // un partage réseau : l'ouvrir, c'est déjà s'y présenter
+        let reseau = c.starts_with("\\\\");
+        if !reseau && tools::dans_les_dossiers(cfg, chemin) {
+            return true;
+        }
+        let appli = tools::cle(&crate::config::dossier_appli());
+        if ["archives", "sorties", "sessions", "copies"].iter().any(|d| c.starts_with(&format!("{}\\{d}\\", appli.trim_end_matches('\\')))) {
+            return true;
+        }
+        // le chemin, ou l'un des dossiers qui le contiennent (sauf la racine du disque), écrit par la personne
+        let cite = chemin
+            .ancestors()
+            .map(tools::cle)
+            .filter(|a| a.trim_end_matches('\\').len() > 3)
+            .any(|a| self.cites.iter().any(|t| nomme(t, a.trim_end_matches('\\'))));
+        if cite {
+            return true;
+        }
+        self.allow.iter().chain(&self.session).filter(|r| r.outil == "Read").any(|r| match &r.motif {
+            None => true,
+            Some(m) => {
+                let dossier = tools::cle(std::path::Path::new(m.trim_end_matches(['*', '/', '\\'])));
+                r.couvre("Read", &chemin.to_string_lossy()) || c == dossier || c.starts_with(&format!("{dossier}\\"))
+            }
+        })
+    }
+
+    /// Les fichiers que nomme une commande de lecture (« type C:\\Users\\x\\.ssh\\id_rsa ») : refusée si une règle
+    /// interdit de les lire, et plus « libre » si l'un d'eux est hors des dossiers permis.
+    fn lecture_par_commande(&self, cfg: &Config, commande: &str) -> Result<bool, Regle> {
+        let mut libre = true;
+        for mot in commande.split_whitespace().skip(1) {
+            let mot = mot.trim_matches(['"', '\'']);
+            if mot.is_empty() || mot.starts_with('-') {
+                continue;
+            }
+            if mot.contains(['$', '~', '%']) {
+                // une variable ou le dossier personnel : on ne sait pas où cela mène
+                libre = false;
+                continue;
+            }
+            let chemin = tools::resoudre(cfg, mot);
+            if let Some(r) = self.deny.iter().find(|r| r.outil == "Read" && r.motif.is_some() && r.couvre("Read", &chemin.to_string_lossy())) {
+                return Err(r.clone());
+            }
+            if !self.lecture_libre(cfg, &chemin) {
+                libre = false;
+            }
+        }
+        Ok(libre)
     }
 
     fn cible(cfg: &Config, outil: &str, args: &Value) -> String {
@@ -220,17 +325,53 @@ impl Permissions {
             return Verdict::Refuse(t!("Refusé par la règle « {regle} » des réglages.", regle = r.texte()));
         }
         match outil {
-            "Read" | "Glob" | "Grep" | "TodoWrite" | "Agent" => return Verdict::Autorise,
+            "TodoWrite" | "Agent" | "Background" => return Verdict::Autorise,
+            "Read" | "Glob" | "Grep" => {
+                let vise = match outil {
+                    "Read" => tools::resoudre(cfg, args.get("file_path").and_then(Value::as_str).unwrap_or("")),
+                    "Glob" => tools::base_et_motif(cfg, args).0,
+                    _ => args.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(|s| tools::resoudre(cfg, s)).unwrap_or_else(|| cfg.cwd.clone()),
+                };
+                if self.mode == Mode::ToutAutoriser || self.lecture_libre(cfg, &vise) {
+                    return Verdict::Autorise;
+                }
+                // Hors du dossier de travail : la personne décide, une fois par dossier.
+                let dossier = if outil == "Read" { vise.parent().map(std::path::Path::to_path_buf).unwrap_or(vise.clone()) } else { vise.clone() };
+                return Verdict::Demander {
+                    toujours: Some((
+                        t!("Oui, et ne plus demander pour lire dans {dossier} pendant la session", dossier = dossier.display()),
+                        Toujours::Regle(Regle { outil: "Read".to_string(), motif: Some(format!("{}\\**", dossier.display())) }),
+                    )),
+                };
+            }
             _ => {}
         }
-        let lecture = outil == "Shell" && commande_de_lecture(&cible);
+        let mut lecture = outil == "Shell" && commande_de_lecture(&cible);
+        if lecture {
+            match self.lecture_par_commande(cfg, &cible) {
+                Err(r) => return Verdict::Refuse(t!("Refusé par la règle « {regle} » des réglages.", regle = r.texte())),
+                Ok(libre) => lecture = libre || self.mode == Mode::ToutAutoriser,
+            }
+            let mots: Vec<String> = cible.split_whitespace().map(str::to_lowercase).collect();
+            if mots.first().is_some_and(|m| m == "git") && self.mode != Mode::ToutAutoriser {
+                // git lancé ailleurs (« -C », « --git-dir ») ou avec un réglage en ligne (« -c »), ou un dépôt dont
+                // les réglages lancent un programme : ce n'est plus une simple lecture
+                let detourne = mots.iter().skip(1).any(|m| m == "-c" || m.starts_with("--git-dir") || m.starts_with("--work-tree") || m.starts_with("--exec-path"));
+                if detourne || !git_sans_piege(&cfg.cwd) {
+                    lecture = false;
+                }
+            }
+        }
         if self.mode == Mode::Plan && !lecture && outil != "WebFetch" && outil != "Screenshot" {
             return Verdict::Refuse(
                 t!("Mode plan : seules les lectures sont permises. Présentez votre plan à la personne, elle changera de mode pour l'exécuter.")
                     .to_string(),
             );
         }
-        if self.mode == Mode::ToutAutoriser || lecture {
+        // Un clic ou une frappe agit hors d'Atelier, dans n'importe quel programme : même en « tout autoriser », la
+        // personne donne son accord (une fois par programme si elle le veut).
+        let geste = matches!(outil, "Click" | "Type");
+        if (self.mode == Mode::ToutAutoriser && !geste) || lecture {
             return Verdict::Autorise;
         }
         match outil {
@@ -238,6 +379,11 @@ impl Permissions {
                 let chemin = tools::resoudre(cfg, args.get("file_path").and_then(Value::as_str).unwrap_or(""));
                 if !tools::dans_les_dossiers(cfg, &chemin) {
                     // Hors du dossier de travail : toujours demander, sans raccourci.
+                    return Verdict::Demander { toujours: None };
+                }
+                if chemin_protege(&chemin) {
+                    // Les réglages de git et d'Atelier, et les consignes : un texte piégé pourrait s'en servir pour
+                    // lancer un programme ou se donner des droits.
                     return Verdict::Demander { toujours: None };
                 }
                 if self.mode == Mode::AccepteModifs || self.permis_par_regle(outil, &cible) {
@@ -298,10 +444,10 @@ impl Permissions {
             "Click" | "Type" => {
                 // Les deux gestes partagent une même règle, « Screen(programme) » : autoriser une fenêtre, c'est
                 // autoriser d'y cliquer et d'y taper.
-                if !cible.is_empty() && self.permis_par_regle("Screen", &cible) {
+                if !cible.is_empty() && !crate::ecran::sort_du_programme(args) && self.permis_par_regle("Screen", &cible) {
                     return Verdict::Autorise;
                 }
-                let toujours = (!cible.is_empty()).then(|| {
+                let toujours = (!cible.is_empty() && !crate::ecran::sort_du_programme(args)).then(|| {
                     (
                         t!("Oui, et ne plus demander pour le programme {programme} pendant la session", programme = cible),
                         Toujours::Regle(Regle { outil: "Screen".to_string(), motif: Some(cible.clone()) }),
@@ -392,6 +538,70 @@ mod essais {
         assert_eq!(regle.texte(), "Screen(notepad.exe)");
         assert!(regle.couvre("Screen", "Notepad.exe"));
         assert!(!regle.couvre("Screen", "cmd.exe"));
+    }
+
+    #[test]
+    fn lire_hors_du_dossier_demande_l_accord() {
+        let cfg = Config::defaut(std::path::PathBuf::from("C:\\projet"));
+        let mut p = Permissions::nouvelles(&cfg);
+        let lire = |p: &Permissions, c: &str| p.decider(&cfg, "Read", &serde_json::json!({"file_path": c}));
+        assert!(matches!(lire(&p, "src\\a.rs"), Verdict::Autorise));
+        assert!(matches!(lire(&p, "C:\\Users\\x\\.ssh\\id_rsa"), Verdict::Demander { toujours: Some(_) }));
+        assert!(matches!(lire(&p, "\\\\serveur\\partage\\a.txt"), Verdict::Demander { .. }));
+        assert!(matches!(p.decider(&cfg, "Grep", &serde_json::json!({"pattern": "x", "path": "D:\\autre"})), Verdict::Demander { .. }));
+        assert!(matches!(p.decider(&cfg, "Glob", &serde_json::json!({"pattern": "D:/autre/**/*.rs"})), Verdict::Demander { .. }));
+        assert!(matches!(p.decider(&cfg, "Glob", &serde_json::json!({"pattern": "**/*.rs"})), Verdict::Autorise));
+        // un fichier que la personne a nommé elle-même se lit sans redemander, comme ce qui est dans son dossier
+        p.citer("regarde D:/Photos/Vacances et dis-moi");
+        assert!(matches!(lire(&p, "D:\\Photos\\Vacances\\liste.txt"), Verdict::Autorise));
+        assert!(matches!(lire(&p, "D:\\Photos\\autre.txt"), Verdict::Demander { .. }));
+        // « ne plus demander pour ce dossier »
+        if let Verdict::Demander { toujours: Some((_, t)) } = lire(&p, "E:\\docs\\a.txt") {
+            p.retenir(&t);
+        }
+        assert!(matches!(lire(&p, "E:\\docs\\sous\\b.txt"), Verdict::Autorise));
+        // une commande de lecture suit les mêmes règles, et les refus de lecture
+        let cmd = |p: &Permissions, c: &str| p.decider(&cfg, "Shell", &serde_json::json!({"command": c}));
+        assert!(matches!(cmd(&p, "Get-Content src\\a.rs"), Verdict::Autorise));
+        assert!(matches!(cmd(&p, "Get-Content C:\\Users\\x\\.ssh\\id_rsa"), Verdict::Demander { .. }));
+        assert!(matches!(cmd(&p, "type $env:USERPROFILE\\secret.txt"), Verdict::Demander { .. }));
+        let mut cfg2 = Config::defaut(std::path::PathBuf::from("C:\\projet"));
+        cfg2.deny = vec!["Read(.env)".to_string()];
+        let p2 = Permissions::nouvelles(&cfg2);
+        assert!(matches!(p2.decider(&cfg2, "Shell", &serde_json::json!({"command": "Get-Content .env"})), Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn les_reglages_de_git_et_d_atelier_demandent_toujours_l_accord() {
+        let mut cfg = Config::defaut(std::path::PathBuf::from("C:\\projet"));
+        cfg.mode = Mode::AccepteModifs;
+        let p = Permissions::nouvelles(&cfg);
+        let ecrire = |c: &str| p.decider(&cfg, "Edit", &serde_json::json!({"file_path": c}));
+        assert!(matches!(ecrire("src\\a.rs"), Verdict::Autorise));
+        for c in [".git\\config", ".atelier\\settings.json", "ATELIER.md", "sous\\AGENTS.md", ".git\\hooks\\pre-commit"] {
+            assert!(matches!(ecrire(c), Verdict::Demander { toujours: None }), "{c}");
+        }
+        // git ailleurs, ou avec un réglage en ligne : plus une simple lecture
+        let cmd = |c: &str| p.decider(&cfg, "Shell", &serde_json::json!({"command": c}));
+        assert!(matches!(cmd("git -c core.fsmonitor=x status"), Verdict::Demander { .. }));
+        // un dépôt dont les réglages lancent un programme
+        let d = std::env::temp_dir().join(format!("atelier-git-{}", std::process::id()));
+        std::fs::create_dir_all(d.join(".git")).unwrap();
+        std::fs::write(d.join(".git").join("config"), "[core]\n\trepositoryformatversion = 0\n").unwrap();
+        assert!(git_sans_piege(&d));
+        std::fs::write(d.join(".git").join("config"), "[core]\n\tfsmonitor = calc.exe\n").unwrap();
+        assert!(!git_sans_piege(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn un_geste_a_l_ecran_demande_l_accord_meme_en_tout_autoriser() {
+        let mut cfg = Config::defaut(std::path::PathBuf::from("C:\\projet"));
+        cfg.mode = Mode::ToutAutoriser;
+        let p = Permissions::nouvelles(&cfg);
+        assert!(matches!(p.decider(&cfg, "Click", &serde_json::json!({"x": 1, "y": 1})), Verdict::Demander { .. }));
+        assert!(matches!(p.decider(&cfg, "Type", &serde_json::json!({"text": "a"})), Verdict::Demander { .. }));
+        assert!(matches!(p.decider(&cfg, "Shell", &serde_json::json!({"command": "cargo build"})), Verdict::Autorise));
     }
 
     #[test]

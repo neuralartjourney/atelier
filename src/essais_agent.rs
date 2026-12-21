@@ -125,7 +125,8 @@ fn envoyer_maintenant_coupe_la_reflexion_et_reprend_avec_le_message() {
     let messages = recues[1]["messages"].as_array().unwrap();
     let personne: Vec<&str> = messages.iter().filter(|m| m["role"] == "user").filter_map(|m| m["content"].as_str()).collect();
     assert!(personne.iter().any(|t| t.contains("Corrige le fichier A")));
-    assert_eq!(personne.last(), Some(&"Prends plutôt le fichier B"), "le message entre avant la reprise");
+    // les deux messages de la personne se suivent : ils partent réunis, le nouveau en dernier
+    assert!(personne.last().is_some_and(|t| t.ends_with("Prends plutôt le fichier B")), "le message entre avant la reprise");
     assert!(!agent.coupe.load(Ordering::Relaxed));
 }
 
@@ -216,6 +217,9 @@ fn une_image_trop_lourde_est_signalee_et_le_texte_rendu_est_propre() {
     std::fs::write(dossier.join("petite.png"), [1u8; 10]).unwrap();
     std::fs::File::create(dossier.join("lourde.png")).unwrap().set_len(IMAGE_OCTETS_MAX + 1).unwrap();
     let mut agent = Agent::nouveau(Config::defaut(dossier));
+    // un modèle qui ne lit pas les images ne les reçoit pas : le texte part seul
+    assert!(joindre_images(&agent.cfg, "regarde petite.png").0.is_string());
+    agent.cfg.images = true;
     let (contenu, ecartees) = joindre_images(&agent.cfg, "regarde petite.png et lourde.png");
     assert!(contenu.is_array());
     assert_eq!(ecartees, ["lourde.png"]);
@@ -229,7 +233,8 @@ fn une_image_collee_contre_un_mot_est_jointe_et_annoncee() {
     std::fs::create_dir_all(&dossier).unwrap();
     let image = dossier.join("a b.png");
     std::fs::write(&image, [1u8; 10]).unwrap();
-    let cfg = Config::defaut(dossier);
+    let mut cfg = Config::defaut(dossier);
+    cfg.images = true;
     let texte = format!("IL ATTAQUE\"{0}\" \"{0}\"", image.display());
     let m = json!({"role": "user", "content": joindre_images(&cfg, &texte).0});
     assert_eq!(m["content"].as_array().unwrap().len(), 3);
@@ -285,6 +290,10 @@ fn serveur_d_essai(reponses: Vec<Value>) -> (String, Arc<Mutex<Vec<Value>>>) {
                 r.len()
             };
             let delta = &reponses[(n - 1).min(reponses.len() - 1)];
+            if delta == "PANNE" {
+                let _ = write!(flux, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+                continue;
+            }
             if delta == "PLEIN" {
                 let m = r#"{"error":{"message":"the request exceeds the available context size"}}"#;
                 let _ = write!(flux, "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{m}", m.len());
@@ -356,12 +365,17 @@ fn un_message_qui_declenche_un_resume_reste_entier() {
 #[test]
 fn un_resume_impossible_n_arrete_pas_le_travail() {
     // le résumé revient vide : le travail continue quand même
-    let (adresse, recues) = serveur_d_essai(vec![json!({"content": ""}), json!({"content": "Fini."})]);
+    // (demandé d'abord avec la liste des outils, puis sans : deux réponses vides)
+    let (adresse, recues) = serveur_d_essai(vec![json!({"content": ""}), json!({"content": ""}), json!({"content": "Fini."})]);
     let mut agent = agent_d_essai("resume-rate", adresse);
     let mut messages = long_travail();
     let avant = messages.len();
     assert_eq!(agent.boucle(&mut messages, &mut FacadeMuette, 0).unwrap(), "Fini.");
-    assert_eq!((recues.lock().unwrap().len(), messages.len()), (2, avant + 1), "rien n'est perdu");
+    assert_eq!((recues.lock().unwrap().len(), messages.len()), (3, avant + 1), "rien n'est perdu");
+    {
+        let recues = recues.lock().unwrap();
+        assert!(recues[0].get("tools").is_some() && recues[1].get("tools").is_none(), "le résumé part d'abord avec les outils du travail");
+    }
     // un assistant secondaire dont la mémoire déborde raccourcit ses résultats et finit
     let (adresse, _) = serveur_d_essai(vec![json!("PLEIN"), json!({"content": "Trouvé."})]);
     let mut agent = agent_d_essai("secondaire", adresse);
@@ -397,4 +411,64 @@ fn les_consignes_d_un_autre_assistant_ne_sont_pas_lues() {
     let lus = fichiers_memoire(&Config::defaut(d.clone()));
     assert!(lus.contains(&d.join("ATELIER.md")) && lus.contains(&d.join("AGENTS.md")));
     assert!(lus.iter().all(|p| !p.ends_with("CLAUDE.md")), "{lus:?}");
+}
+
+#[test]
+fn un_modele_qui_tourne_en_rond_est_rappele_puis_arrete() {
+    let appel = json!({"tool_calls": [{"index": 0, "id": "x", "function": {"name": "Glob", "arguments": "{\"pattern\":\"*.zzz\"}"}}]});
+    let (adresse, recues) = serveur_d_essai(vec![appel]);
+    let mut agent = agent_d_essai("en-rond", adresse);
+    let mut messages = vec![json!({"role": "user", "content": "Cherche"})];
+    let fin = agent.boucle(&mut messages, &mut FacadeMuette, 0);
+    assert!(fin.is_err(), "le travail s'arrête au lieu de tourner mille fois");
+    let recues = recues.lock().unwrap();
+    assert_eq!(recues.len(), REPETITIONS_ARRET as usize);
+    let rappels = |n: usize| recues[n]["messages"].as_array().unwrap().iter().filter(|m| m.to_string().contains("même appel")).count();
+    assert_eq!((rappels(2), rappels(3)), (0, 1), "un rappel après la troisième fois");
+}
+
+#[test]
+fn un_appel_ecrit_dans_le_texte_est_execute() {
+    let ecrit = "Je cherche.\n<tool_call>\n{\"name\": \"Glob\", \"arguments\": {\"pattern\": \"*.zzz\"}}\n</tool_call>";
+    let (adresse, _) = serveur_d_essai(vec![json!({"content": ecrit}), json!({"content": "Fini."})]);
+    let mut agent = agent_d_essai("appel-en-texte", adresse);
+    let mut messages = vec![json!({"role": "user", "content": "Cherche"})];
+    assert_eq!(agent.boucle(&mut messages, &mut FacadeMuette, 0).unwrap(), "Fini.");
+    assert_eq!(messages[1]["content"], "Je cherche.");
+    assert_eq!(messages[2]["role"], "tool", "l'outil a tourné : {messages:?}");
+    // un exemple de JSON dans une réponse, ou un outil inconnu, n'est pas un appel
+    let connus = vec!["Glob".to_string()];
+    assert!(appels_dans_le_texte("Voici : {\"name\": \"Glob\"} par exemple", &connus).is_none());
+    assert!(appels_dans_le_texte("<tool_call>{\"name\": \"Inconnu\", \"arguments\": {}}</tool_call>", &connus).is_none());
+    // tout le message est l'appel, dans un bloc de code, avec des arguments écrits entre guillemets
+    let seul = appels_dans_le_texte("```json\n{\"name\": \"glob\", \"arguments\": \"{\\\"pattern\\\": \\\"a\\\"}\"}\n```", &connus).unwrap();
+    assert_eq!(seul.1, vec![("Glob".to_string(), json!({"pattern": "a"}))]);
+}
+
+#[test]
+fn une_coupure_passagere_du_moteur_est_reessayee() {
+    let (adresse, recues) = serveur_d_essai(vec![json!("PANNE"), json!({"content": "Fini."})]);
+    let mut agent = agent_d_essai("coupure", adresse);
+    let mut messages = vec![json!({"role": "user", "content": "Bonjour"})];
+    assert_eq!(agent.boucle(&mut messages, &mut FacadeMuette, 0).unwrap(), "Fini.");
+    assert_eq!(recues.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn deux_messages_de_la_personne_partent_reunis_et_les_gros_arguments_sont_raccourcis() {
+    let reunis = reunir_les_suites(vec![
+        json!({"role": "user", "content": "un"}),
+        json!({"role": "user", "content": [{"type": "text", "text": "deux"}]}),
+        json!({"role": "assistant", "content": "ok"}),
+        json!({"role": "user", "content": "trois"}),
+    ]);
+    assert_eq!(reunis.len(), 3);
+    assert_eq!(reunis[0]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(reunis[2]["content"], "trois");
+    let gros = json!({"file_path": "a.txt", "content": "z".repeat(50_000)}).to_string();
+    let mut m = json!({"role": "assistant", "content": "", "tool_calls": [{"id": "a", "type": "function", "function": {"name": "Write", "arguments": gros}}]});
+    raccourcir_arguments(&mut m, 3000);
+    let court = m["tool_calls"][0]["function"]["arguments"].as_str().unwrap();
+    assert!(court.len() < 2000 && court.contains("a.txt"), "{}", court.len());
+    assert!(serde_json::from_str::<Value>(court).is_ok(), "les arguments restent lisibles");
 }

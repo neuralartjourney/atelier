@@ -89,6 +89,31 @@ pub enum Depart {
     Impossible(String),
 }
 
+/// Lance une petite commande de Windows et rend ce qu'elle écrit. None si elle ne finit pas à temps : elle est alors
+/// arrêtée, pour qu'un Windows lent ne fige pas Atelier.
+fn sortie_bornee(mut c: Command, delai: Duration) -> Option<String> {
+    let mut enfant = c.stdout(Stdio::piped()).spawn().ok()?;
+    let mut tube = enfant.stdout.take()?;
+    let lecture = std::thread::spawn(move || {
+        let mut t = Vec::new();
+        let _ = tube.read_to_end(&mut t);
+        t
+    });
+    let debut = Instant::now();
+    loop {
+        match enfant.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if debut.elapsed() < delai => std::thread::sleep(Duration::from_millis(40)),
+            _ => {
+                let _ = enfant.kill();
+                let _ = enfant.wait();
+                return None;
+            }
+        }
+    }
+    lecture.join().ok().map(|t| String::from_utf8_lossy(&t).into_owned())
+}
+
 /// Le premier programme de la liste « occupants » qui tourne en ce moment.
 pub fn occupant(cfg: &Config) -> Option<String> {
     if cfg.occupants.is_empty() || !cfg!(windows) {
@@ -97,8 +122,7 @@ pub fn occupant(cfg: &Config) -> Option<String> {
     let mut c = Command::new("tasklist");
     c.args(["/FO", "CSV", "/NH"]).stdin(Stdio::null()).stderr(Stdio::null());
     sans_fenetre(&mut c);
-    let sortie = c.output().ok()?;
-    let texte = String::from_utf8_lossy(&sortie.stdout).to_lowercase();
+    let texte = sortie_bornee(c, Duration::from_secs(10))?.to_lowercase();
     for ligne in texte.lines() {
         let nom = ligne.trim_start_matches('"').split('"').next().unwrap_or("");
         let nom = nom.trim_end_matches(".exe");
@@ -121,8 +145,8 @@ fn serveur_en_demarrage(port: &str) -> bool {
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     sans_fenetre(&mut c);
-    let Ok(sortie) = c.output() else { return false };
-    String::from_utf8_lossy(&sortie.stdout)
+    let Some(sortie) = sortie_bornee(c, Duration::from_secs(15)) else { return false };
+    sortie
         .lines()
         .any(|l| l.contains("server.py") && l.contains(&format!("--port {port}")))
 }

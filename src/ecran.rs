@@ -96,6 +96,21 @@ pub fn lire_combinaison(texte: &str) -> Option<(Vec<&'static str>, String)> {
     touche.map(|t| (tenues, t))
 }
 
+/// Vrai si ces touches font sortir du programme visé : la touche Windows (menu Démarrer, « win+r »), le passage à
+/// une autre fenêtre (« alt+tab », « alt+esc », « ctrl+esc »). L'accord « ne plus demander pour ce programme » ne
+/// les couvre pas : elles sont toujours montrées à la personne.
+pub fn sort_du_programme(args: &Value) -> bool {
+    chaine(args, "keys").unwrap_or("").split_whitespace().any(|ecrite| match lire_combinaison(ecrite) {
+        Some((tenues, touche)) => {
+            tenues.contains(&"win")
+                || matches!(touche.as_str(), "win" | "windows" | "cmd" | "meta" | "lwin" | "rwin")
+                || (tenues.contains(&"alt") && matches!(touche.as_str(), "tab" | "esc" | "escape"))
+                || (tenues.contains(&"ctrl") && matches!(touche.as_str(), "esc" | "escape"))
+        }
+        None => ecrite.to_lowercase().contains("win"),
+    })
+}
+
 /// Ce que la demande d'accord dit du geste, en clair.
 pub fn detail(outil: &str, args: &Value) -> String {
     match outil {
@@ -481,8 +496,17 @@ mod systeme {
         if devant != cible && unsafe { GetAncestor(devant, GA_ROOT) } != cible {
             return Err(tm!("La fenêtre « {titre} » n'a pas pu passer devant : rien n'a été tapé. Cliquez dedans, puis réessayez.", titre = titre(cible)));
         }
+        // Si une autre fenêtre passe devant en cours de route, la frappe s'arrête : la suite irait ailleurs.
+        let toujours_devant = || {
+            let devant = unsafe { GetForegroundWindow() };
+            devant == cible || unsafe { GetAncestor(devant, GA_ROOT) } == cible
+        };
+        let detournee = || tm!("Une autre fenêtre est passée devant pendant la frappe : la suite n'a pas été tapée. Refaites une capture pour voir où en est l'écran.").to_string();
         if let Some(texte) = texte {
-            for caractere in texte.chars() {
+            for (rang, caractere) in texte.chars().enumerate() {
+                if rang % 20 == 19 && !toujours_devant() {
+                    return Err(detournee());
+                }
                 let ok = if caractere == '\n' {
                     envoyer(&[clavier(0x0D, 0, 0), clavier(0x0D, 0, KEYEVENTF_KEYUP)])
                 } else if caractere == '\r' {
@@ -498,6 +522,9 @@ mod systeme {
             }
         }
         for (tenues, touche) in combinaisons {
+            if !toujours_devant() {
+                return Err(detournee());
+            }
             let mut suite: Vec<INPUT> = tenues.iter().map(|t| clavier(*t, 0, 0)).collect();
             suite.push(clavier(touche, 0, 0));
             suite.push(clavier(touche, 0, KEYEVENTF_KEYUP));

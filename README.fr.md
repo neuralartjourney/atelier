@@ -183,13 +183,16 @@ Atelier peut laisser le modèle regarder votre écran et se servir de la souris 
 fait pas en ligne de commande : il photographie l'écran, clique à un point de l'image et tape au clavier. C'est
 éteint par défaut. Pour l'allumer, lancez Atelier avec `--screen` ou mettez `"screen_control": true` dans les réglages.
 
-- Chaque geste demande votre accord, et la demande dit quelle fenêtre il vise. « Oui, et ne plus demander » retient
-  un programme pour la session (`Screen(notepad.exe)` dans le réglage `permissions` le fait pour de bon).
+- Chaque geste demande votre accord, même en mode « tout autoriser », et la demande dit quelle fenêtre il vise.
+  « Oui, et ne plus demander » retient un programme pour la session (`Screen(notepad.exe)` dans le réglage
+  `permissions` le fait pour de bon). Les touches qui font sortir du programme (touche Windows, Alt+Tab) sont
+  toujours montrées, et la frappe s'arrête si une autre fenêtre passe devant.
 - Le modèle ne peut jamais cliquer ni taper dans la fenêtre d'Atelier : il ne peut donc pas répondre à ses propres
   demandes d'accord.
 - Cela ne marche que dans la fenêtre (pas avec `--terminal` ni `-p`), sur l'écran principal.
 - Une capture montre au modèle tout ce qui est à l'écran, et le titre des fenêtres ouvertes. Elle reste sur votre
-  ordinateur, comme le reste.
+  ordinateur tant que le modèle y tourne ; si vous avez réglé `base_url` vers un autre ordinateur, elle y est
+  envoyée, comme le reste de la conversation.
 - Le résultat dépend du modèle : il lui faut un modèle qui lit les images, et un modèle local peut manquer les
   petites cibles. Photographier une seule fenêtre (`window`) lui donne une image plus nette que tout l'écran.
 
@@ -283,6 +286,19 @@ défauts sont les bienvenus.
   sortie d'une commande (le reste est gardé dans un fichier) ; un fichier de plus de 262144 octets se lit par
   morceaux ; la liste de fichiers s'arrête à 100 et la recherche à 250 résultats ; la conversation est résumée
   d'office quand elle approche de la mémoire du modèle : les derniers échanges et la demande en cours restent tels quels.
+- Lire hors du projet : l'assistant lit librement dans le dossier de travail. Pour un fichier ailleurs sur
+  l'ordinateur ou sur un partage réseau, il demande votre accord (une fois par dossier si vous le voulez), sauf si
+  vous avez écrit vous-même ce chemin dans votre message. Modifier `.git`, `.atelier`, `ATELIER.md` ou `AGENTS.md`
+  demande toujours l'accord.
+- Copies de sécurité : avant de remplacer ou de modifier un fichier, Atelier en garde une copie dans
+  `%USERPROFILE%\.atelier\copies\`, pendant 30 jours. `/annuler` défait la dernière modification de la session.
+- Commandes en fond : l'assistant peut lancer une commande longue (un serveur, une construction) sans l'attendre,
+  puis lire sa sortie ou l'arrêter (outil `Background`). Elles s'arrêtent à la fermeture d'Atelier.
+- Dans la fenêtre : Ctrl+F cherche dans la conversation, la flèche du haut rappelle vos derniers messages, « copier »
+  copie une réponse ou un bloc de code, et la taille de la fenêtre est retenue.
+- Avec LM Studio ou Ollama, Atelier lit la taille de mémoire du modèle chargé et s'il sait lire les images. Si ce
+  n'est pas possible, il suppose 32768 jetons ; `external_max_context` et `external_vision` (vrai ou faux) dans
+  `settings.json` permettent de le dire soi-même.
 - Réglages, dans `%USERPROFILE%\.atelier\settings.json` ou `.atelier\settings.json` dans un projet :
   `strata_config`, `language`, `screen_control`, `base_url`, `model`, `effort`, `mode`, `max_tokens`, `permissions` (`allow` et
   `deny`, par exemple `"Shell(git status*)"`), `auto_engine`, `engine_command`, `engine_cwd`, `busy_processes`,

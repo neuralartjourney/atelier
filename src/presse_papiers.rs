@@ -102,7 +102,8 @@ mod systeme {
             }
             let resultat = if IsClipboardFormatAvailable(CF_HDROP) != 0 {
                 Ok(fichiers())
-            } else if IsClipboardFormatAvailable(CF_DIB) != 0 {
+            } else if IsClipboardFormatAvailable(CF_DIB) != 0 && IsClipboardFormatAvailable(13) == 0 {
+                // (13 : du texte. Des cases copiées d'un tableur viennent avec leur image : seul le texte est collé.)
                 image(dossier).map(|c| vec![c])
             } else {
                 Ok(Vec::new())

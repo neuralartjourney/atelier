@@ -88,6 +88,10 @@ pub enum Msg {
     PauseMoteur(Sender<bool>),
     /// L'outil a fini : relancer le moteur.
     RepriseMoteur,
+    /// La réponse du moteur à « /etat ».
+    Etat(Option<Sante>),
+    /// Les modèles trouvés dans LM Studio et Ollama, et ce que la personne avait choisi (« /externe 2 »).
+    Externes(Vec<(String, String, String)>, String),
 }
 
 /// Où en est le moteur du modèle, vu de l'écran.
@@ -110,7 +114,8 @@ pub enum Cmd {
     Reprendre(PathBuf),
     Effort(String),
     Sante(Sante),
-    Dossier(PathBuf),
+    /// Un autre dossier de travail, avec ses réglages relus.
+    Dossier(Box<Config>),
     /// Un autre modèle : l'assistant garde sa conversation et parle désormais à celui-ci.
     Modele(Box<Config>),
     /// Revenir juste avant le `rang`-ième message de la personne (dont voici le texte).
@@ -207,12 +212,32 @@ fn executer_ordre(agent: &mut Agent, cmd: Cmd, f: &mut FacadeCanal) -> bool {
                 if s.max_context > 0 {
                     agent.cfg.max_context = s.max_context;
                 }
-                agent.cfg.images = s.images;
+                // le modèle d'un autre programme : ce qu'il lit se sait autrement (voir `lire_le_moteur_externe`)
+                if agent.cfg.externe.is_none() {
+                    agent.cfg.images = s.images;
+                    agent.cfg.images_connu = true;
+                }
             }
-            Cmd::Dossier(d) => {
-                agent.cfg.cwd = d;
+            Cmd::Dossier(c) => {
+                // Un autre dossier, c'est un autre projet : ses réglages sont relus, et les accords donnés pour
+                // l'ancien (« ne plus demander », modifications acceptées) ne le suivent pas.
+                let c = *c;
+                let mode = c.mode;
+                {
+                    let mut p = agent.perms.lock().unwrap();
+                    *p = crate::permissions::Permissions::nouvelles(&c);
+                    p.mode = mode;
+                }
+                agent.cfg.cwd = c.cwd;
+                agent.cfg.allow = c.allow;
+                agent.cfg.deny = c.deny;
+                agent.cfg.mode = mode;
+                agent.cfg.reglages_ignores = c.reglages_ignores;
                 agent.effacer();
                 f.emettre(Ev::Efface);
+                if let Some(avis) = agent.cfg.avis_reglages_ignores() {
+                    f.emettre(Ev::Info(avis));
+                }
             }
             Cmd::Modele(c) => {
                 // Seul ce qui concerne le modèle change : la conversation (agent.messages) reste telle quelle.
@@ -626,7 +651,22 @@ impl App {
                     let _ = reponse.send(false);
                 }
             },
-            Msg::RepriseMoteur => self.lancer_moteur(),
+            Msg::Etat(s) => {
+                self.appliquer_sante(s);
+                self.dire_etat();
+            }
+            Msg::Externes(liste, choix) => {
+                self.externes = liste;
+                self.externe_choisi(&choix);
+            }
+            Msg::RepriseMoteur => {
+                // la sonde a pu revoir l'ancien moteur pendant son arrêt : cet état périmé empêcherait la relance
+                self.sante = None;
+                if matches!(self.etat_moteur, EtatMoteur::Bloque(_) | EtatMoteur::Impossible(_)) {
+                    self.etat_moteur = EtatMoteur::Rien;
+                }
+                self.lancer_moteur();
+            }
             Msg::Ev(ev) => self.evenement(ev),
         }
     }
@@ -634,6 +674,11 @@ impl App {
     fn evenement(&mut self, ev: Ev) {
         match ev {
             Ev::Attente => self.activite = t!("En attente du modèle").to_string(),
+            Ev::Memoire(n) => {
+                if n > 0 {
+                    self.cfg.max_context = n;
+                }
+            }
             Ev::Lecture { fait, total } => {
                 self.activite = t!("Lecture de la conversation {n} %", n = (fait * 100 / total.max(1)).min(100));
             }
@@ -768,6 +813,15 @@ impl App {
                             apercu: String::new(),
                             vue: Vue::Rien,
                         });
+                    }
+                }
+                Some("tool") => {
+                    // ce que l'outil a répondu : sa première ligne, sous l'action
+                    let id = m.get("tool_call_id").and_then(Value::as_str).unwrap_or("");
+                    let reponse = session::texte_de(&m["content"]);
+                    let ligne: String = reponse.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(200).collect();
+                    if let Some(Bloc::Outil { apercu, .. }) = self.blocs.iter_mut().rev().map(|e| &mut e.bloc).find(|b| matches!(b, Bloc::Outil { id: i, .. } if i == id && !id.is_empty())) {
+                        *apercu = ligne;
                     }
                 }
                 _ => {}
@@ -1005,28 +1059,11 @@ impl App {
             }
             "/copier" | "/copy" => self.copier(),
             "/etat" | "/status" => {
-                let s = api::sante(&self.cfg.base_url, Duration::from_millis(1500));
-                self.appliquer_sante(s);
-                let t = match &self.sante {
-                    Some(s) if s.charge => t!(
-                        "Le modèle est prêt : {modele} ({jetons} jetons de mémoire, images {images}).",
-                        jetons = s.max_context,
-                        images = if s.images { t!("oui") } else { t!("non") },
-                        modele = s.modele
-                    ),
-                    Some(_) => t!("Le serveur répond mais le modèle n'est pas encore chargé.").to_string(),
-                    None => t!("Le moteur ne répond pas à {url}. Tapez /demarrer pour le lancer.", url = self.cfg.base_url),
-                };
-                let lancement = match &self.cfg.moteur_cmd {
-                    _ if self.cfg.externe.is_some() => t!(
-                        "\nLe modèle tourne dans {programme} : Atelier ne lance ni n'arrête ce programme.",
-                        programme = self.cfg.externe.clone().unwrap_or_default()
-                    ),
-                    Some(c) if self.moteur.is_some() => t!("\nCe moteur a été lancé par Atelier et sera arrêté à sa fermeture ({commande}).", commande = c[0]),
-                    Some(c) => t!("\nPour le lancer, Atelier utilise : {commande}", commande = c.join(" ")),
-                    None => t!("\nAtelier ne sait pas lancer le moteur ici (réglage de Strata introuvable).").to_string(),
-                };
-                self.info(format!("{t}{lancement}"));
+                // la question au moteur part à côté : l'écran ne se fige pas si le moteur tarde à répondre
+                let (tx, url) = (self.tx_msg.clone(), self.cfg.base_url.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(Msg::Etat(api::sante(&url, Duration::from_millis(1500))));
+                });
             }
             "/demarrer" | "/start" => {
                 if self.pret() {
@@ -1060,8 +1097,14 @@ impl App {
                 } else if self.libre() {
                     let d = tools::resoudre(&self.cfg, reste);
                     if d.is_dir() {
+                        // les réglages de ce dossier sont relus ; ceux qui touchent au moteur ne changent pas en route
+                        let relu = Config::charger(d.clone(), Some(self.cfg.strata_config.clone()));
+                        crate::api::regler_cle(self.cfg.cle_api());
                         self.cfg.cwd = d.clone();
-                        let _ = self.tx_cmd.send(Cmd::Dossier(d.clone()));
+                        self.cfg.allow = relu.allow.clone();
+                        self.cfg.deny = relu.deny.clone();
+                        self.cfg.mode = relu.mode;
+                        let _ = self.tx_cmd.send(Cmd::Dossier(Box::new(relu)));
                         self.note = Some((t!("Dossier de travail : {dossier}", dossier = d.display()), Instant::now()));
                     } else {
                         self.info(t!("Dossier introuvable : {dossier}", dossier = d.display()));
@@ -1268,8 +1311,19 @@ impl App {
     pub fn choisir_externe(&mut self, choix: &str) {
         let choix = choix.trim().to_lowercase();
         if choix.is_empty() || self.externes.is_empty() {
-            self.externes = crate::config::chercher_moteurs_externes();
+            // la recherche interroge LM Studio et Ollama : elle se fait à côté, sans figer l'écran
+            let tx = self.tx_msg.clone();
+            self.note = Some((t!("Recherche des modèles de LM Studio et d'Ollama…").to_string(), Instant::now()));
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::Externes(crate::config::chercher_moteurs_externes(), choix));
+            });
+            return;
         }
+        self.externe_choisi(&choix);
+    }
+
+    /// La suite de « /externe », une fois la liste des modèles connue.
+    fn externe_choisi(&mut self, choix: &str) {
         if self.externes.is_empty() {
             self.info(t!("Ni LM Studio ni Ollama ne répondent. Ouvrez l'un des deux et chargez un modèle (dans LM Studio : onglet « Developer », puis « Start server »), puis recommencez."));
             return;
@@ -1351,6 +1405,30 @@ impl App {
         self.info(t);
     }
 
+    /// Dit où en est le moteur (« /etat »), d'après sa dernière réponse.
+    fn dire_etat(&mut self) {
+        let t = match &self.sante {
+            Some(s) if s.charge => t!(
+                "Le modèle est prêt : {modele} ({jetons} jetons de mémoire, images {images}).",
+                jetons = s.max_context,
+                images = if s.images { t!("oui") } else { t!("non") },
+                modele = s.modele
+            ),
+            Some(_) => t!("Le serveur répond mais le modèle n'est pas encore chargé.").to_string(),
+            None => t!("Le moteur ne répond pas à {url}. Tapez /demarrer pour le lancer.", url = self.cfg.base_url),
+        };
+        let lancement = match &self.cfg.moteur_cmd {
+            _ if self.cfg.externe.is_some() => t!(
+                "\nLe modèle tourne dans {programme} : Atelier ne lance ni n'arrête ce programme.",
+                programme = self.cfg.externe.clone().unwrap_or_default()
+            ),
+            Some(c) if self.moteur.is_some() => t!("\nCe moteur a été lancé par Atelier et sera arrêté à sa fermeture ({commande}).", commande = c[0]),
+            Some(c) => t!("\nPour le lancer, Atelier utilise : {commande}", commande = c.join(" ")),
+            None => t!("\nAtelier ne sait pas lancer le moteur ici (réglage de Strata introuvable).").to_string(),
+        };
+        self.info(format!("{t}{lancement}"));
+    }
+
     fn copier(&mut self) {
         let dernier = self.blocs.iter().rev().find_map(|e| match &e.bloc {
             Bloc::Texte(t) => Some(t.clone()),
@@ -1360,16 +1438,20 @@ impl App {
             self.info(t!("Aucune réponse à copier."));
             return;
         };
-        let fichier = std::env::temp_dir().join("atelier-copie.txt");
+        let fichier = std::env::temp_dir().join(format!("atelier-copie-{}.txt", std::process::id()));
         let mut c = std::process::Command::new("powershell");
         c.args(["-NoProfile", "-Command", &format!("Get-Content -Raw -Encoding UTF8 -LiteralPath '{}' | Set-Clipboard", fichier.display().to_string().replace('\'', "''"))])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         moteur::sans_fenetre(&mut c);
-        let ok = std::fs::write(&fichier, &texte).is_ok() && c.status().map(|s| s.success()).unwrap_or(false);
-        let _ = std::fs::remove_file(&fichier);
-        self.info(if ok { t!("Dernière réponse copiée.") } else { t!("La copie n'a pas marché.") });
+        // PowerShell met une à deux secondes à s'ouvrir : la copie se fait à côté, sans figer l'écran
+        let tx = self.tx_msg.clone();
+        std::thread::spawn(move || {
+            let ok = std::fs::write(&fichier, &texte).is_ok() && c.status().map(|s| s.success()).unwrap_or(false);
+            let _ = std::fs::remove_file(&fichier);
+            let _ = tx.send(Msg::Ev(Ev::Info(if ok { t!("Dernière réponse copiée.") } else { t!("La copie n'a pas marché.") }.to_string())));
+        });
     }
 
     fn repondre_accord(&mut self, d: Decision) {

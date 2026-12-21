@@ -140,6 +140,8 @@ try {
 } catch {
     throw (T 'atelier_ouvert')
 }
+# The downloaded file is no longer needed once it is in place.
+if (-not $Exe) { try { Remove-Item -LiteralPath $source -Force } catch { } }
 Dire (T 'atelier_installe' $cible)
 
 if (-not $SansRaccourci) { try {

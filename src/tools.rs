@@ -33,6 +33,17 @@ pub const RECHERCHE_LARGEUR_MAX: usize = 500;
 /// Les dossiers des outils de suivi de versions ne sont jamais fouillés.
 pub const DOSSIERS_EXCLUS: [&str; 6] = [".git", ".svn", ".hg", ".bzr", ".jj", ".sl"];
 pub const PAGE_WEB_OCTETS_MAX: u64 = 2_000_000;
+/// Au-delà, un fichier n'est plus chargé en entier : Read le lit au fil de l'eau, Grep le saute en le disant.
+pub const FICHIER_EN_MEMOIRE_MAX: u64 = 64_000_000;
+/// Dans un dossier, Grep ne fouille pas les fichiers plus gros que cela (un fichier nommé par « path » l'est toujours).
+pub const RECHERCHE_OCTETS_MAX: u64 = 5_000_000;
+/// Ce qu'une commande peut écrire avant que le milieu de sa sortie soit jeté (le début et la fin sont gardés).
+const TUBE_OCTETS_MAX: usize = 4_000_000;
+/// Code de sortie rendu quand la dernière instruction PowerShell a échoué sans programme extérieur (une cmdlet).
+const CODE_CMDLET: i32 = 90_001;
+/// Les copies de sécurité des fichiers modifiés sont gardées trente jours.
+#[cfg_attr(test, allow(dead_code))]
+const COPIES_JOURS: u64 = 30;
 
 #[derive(Clone, Debug)]
 pub struct LigneDiff {
@@ -91,6 +102,16 @@ pub struct EtatOutils {
     pub taches: Vec<Tache>,
     /// La dernière capture d'écran (PNG), à montrer au modèle après les résultats des outils.
     pub image_en_attente: Option<Vec<u8>>,
+    /// Les commandes lancées en fond (un serveur, une longue construction). Elles s'arrêtent avec la conversation.
+    pub fonds: Vec<Fond>,
+    pub fonds_lances: u32,
+}
+
+pub struct Fond {
+    pub numero: u32,
+    pub commande: String,
+    pub journal: PathBuf,
+    pub programme: crate::moteur::Moteur,
 }
 
 pub fn cle(chemin: &Path) -> String {
@@ -208,8 +229,13 @@ pub fn definitions(avec_assistant: bool, ecran: bool, images: bool) -> Vec<Value
         outil("Shell", tm!("Lance une commande PowerShell dans le dossier de travail et renvoie sa sortie. Délai de 2 minutes par défaut, 10 minutes au plus. Ne pas lancer de programme qui attend une saisie ou ne s'arrête jamais. Pour lire, chercher ou modifier des fichiers, utiliser les outils dédiés."),
             json!({"command": {"type": "string", "description": tm!("La commande.")},
                    "description": {"type": "string", "description": tm!("Ce que fait la commande, en quelques mots simples.")},
-                   "timeout_ms": {"type": "integer", "description": tm!("Délai en millisecondes (120000 par défaut, 600000 au plus).")}}),
+                   "timeout_ms": {"type": "integer", "description": tm!("Délai en millisecondes (120000 par défaut, 600000 au plus).")},
+                   "run_in_background": {"type": "boolean", "description": tm!("Lancer la commande en fond et rendre la main tout de suite : pour un serveur ou une longue construction. Sa sortie s'écrit dans un fichier ; suivez-la avec Background.")}}),
             &["command"]),
+        outil("Background", tm!("Suit ou arrête les commandes lancées en fond par Shell (run_in_background). action list : leur état et leurs dernières lignes. action stop : arrête celle dont on donne l'id."),
+            json!({"action": {"type": "string", "enum": ["list", "stop"]},
+                   "id": {"type": "integer", "description": tm!("Le numéro de la commande à arrêter (pour stop).")}}),
+            &["action"]),
         outil("TodoWrite", tm!("Tient la liste des étapes du travail en cours, visible par la personne. Envoyer la liste complète à chaque fois. Utile dès qu'un travail a trois étapes ou plus."),
             json!({"todos": {"type": "array", "items": {"type": "object", "properties": {
                         "content": {"type": "string", "description": tm!("L'étape, en mots simples.")},
@@ -269,6 +295,7 @@ pub fn resume(cfg: &Config, nom: &str, args: &Value) -> String {
         "Grep" => t!("Chercher(\"{motif}\")", motif = couper(chaine(args, "pattern").unwrap_or(""), 60)),
         "Shell" => t!("Commande({commande})", commande = couper(&chaine(args, "command").unwrap_or("").replace('\n', " ⏎ "), 90)),
         "TodoWrite" => t!("Étapes du travail").to_string(),
+        "Background" => t!("Commandes en fond").to_string(),
         "WebFetch" => t!("Page web({adresse})", adresse = couper(chaine(args, "url").unwrap_or(""), 80)),
         "Agent" => t!("Assistant secondaire({tache})", tache = couper(chaine(args, "description").unwrap_or(""), 60)),
         "GenerateImage" => t!("Image({description})", description = couper(&chaine(args, "prompt").unwrap_or("").replace('\n', " "), 70)),
@@ -384,7 +411,7 @@ fn date_modif(chemin: &Path) -> Option<SystemTime> {
 
 /// Une image demandée par Read : elle est montrée au modèle après les résultats, comme une capture d'écran.
 fn montrer_image(cfg: &Config, etat: &mut EtatOutils, chemin: &Path) -> Sortie {
-    if !cfg.images {
+    if !cfg.lit_les_images() {
         return Sortie::echec(tm!("C'est une image, et le modèle en service ne sait pas lire les images. Dites-le à la personne."));
     }
     if etat.image_en_attente.is_some() {
@@ -429,6 +456,10 @@ fn lire(cfg: &Config, etat: &mut EtatOutils, args: &Value) -> Sortie {
             LECTURE_OCTETS_MAX = LECTURE_OCTETS_MAX
         ));
     }
+    if taille > FICHIER_EN_MEMOIRE_MAX {
+        // trop gros pour être chargé d'un coup (un journal de plusieurs gigaoctets) : lu ligne à ligne
+        return lire_au_fil(&chemin, args);
+    }
     let octets = match std::fs::read(&chemin) {
         Ok(o) => o,
         Err(e) => return Sortie::echec(tm!("Lecture impossible : {e}", e = e)),
@@ -472,6 +503,56 @@ fn lire(cfg: &Config, etat: &mut EtatOutils, args: &Value) -> Sortie {
     }
     let n = derniere + 1 - debut;
     Sortie::ok(sortie, if n > 1 { tm!("{n} lignes", n = n) } else { tm!("{n} ligne", n = n) })
+}
+
+/// Lit un morceau d'un très gros fichier sans le charger : les lignes sont comptées au passage.
+fn lire_au_fil(chemin: &Path, args: &Value) -> Sortie {
+    use std::io::BufRead;
+    let fichier = match std::fs::File::open(chemin) {
+        Ok(f) => f,
+        Err(e) => return Sortie::echec(tm!("Lecture impossible : {e}", e = e)),
+    };
+    let debut = entier(args, "offset").unwrap_or(1).max(1) as usize;
+    let limite = entier(args, "limit").map(|n| n as usize).filter(|&n| n > 0).unwrap_or(LECTURE_LIGNES_DEFAUT);
+    let mut lecteur = std::io::BufReader::with_capacity(1 << 20, fichier);
+    let (mut sortie, mut numero, mut lues, mut tampon) = (String::new(), 0usize, 0usize, Vec::new());
+    let mut reste = false;
+    loop {
+        tampon.clear();
+        // une « ligne » sans fin (fichier binaire) ne remplit pas la mémoire : elle est lue par tranches
+        match lecteur.by_ref().take(1 << 20).read_until(b'\n', &mut tampon) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => return Sortie::echec(tm!("Lecture impossible : {e}", e = e)),
+        }
+        numero += 1;
+        if numero < debut {
+            continue;
+        }
+        if numero == debut && tampon.contains(&0) {
+            return Sortie::echec(tm!("Ce fichier n'est pas du texte (fichier binaire)."));
+        }
+        let ligne = String::from_utf8_lossy(&tampon);
+        let ligne = ligne.trim_end_matches(['\r', '\n']);
+        let ligne = if ligne.chars().count() > LECTURE_LARGEUR_MAX {
+            tm!("{ligne}… [ligne coupée]", ligne = ligne.chars().take(LECTURE_LARGEUR_MAX).collect::<String>())
+        } else {
+            ligne.to_string()
+        };
+        if lues >= limite || sortie.len() + ligne.len() > LECTURE_CARACTERES_MAX {
+            reste = true;
+            break;
+        }
+        sortie.push_str(&format!("{numero:>6}\t{ligne}\n"));
+        lues += 1;
+    }
+    if lues == 0 {
+        return Sortie::echec(tm!("Le fichier n'a que {total} lignes.", total = numero));
+    }
+    if reste {
+        sortie.push_str(&tm!("\n[lignes {debut} à {derniere} ; le fichier continue : pour la suite, relire avec offset={suite}]", debut = debut, derniere = debut + lues - 1, suite = debut + lues));
+    }
+    Sortie::ok(sortie, if lues > 1 { tm!("{n} lignes", n = lues) } else { tm!("{n} ligne", n = lues) })
 }
 
 pub fn faire_diff(ancien: &str, nouveau: &str) -> Vue {
@@ -528,11 +609,63 @@ fn verifier_lu(etat: &EtatOutils, chemin: &Path) -> Result<(), String> {
     }
 }
 
+/// Garde sur le disque le contenu d'un fichier avant qu'il soit modifié : /annuler ne vaut que pendant la
+/// conversation, cette copie reste trente jours dans le dossier d'Atelier (« copies »).
+fn copie_de_securite(chemin: &Path, ancien: &[u8]) {
+    let dossier = crate::config::dossier_appli().join("copies");
+    if std::fs::create_dir_all(&dossier).is_err() {
+        return;
+    }
+    let nom = chemin.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mut cible = dossier.join(format!("{}-{nom}", crate::session::horodatage()));
+    let mut n = 1;
+    while cible.exists() {
+        n += 1;
+        cible = dossier.join(format!("{}-{n}-{nom}", crate::session::horodatage()));
+    }
+    let _ = std::fs::write(cible, ancien);
+}
+
+/// Retire les copies de sécurité et les captures collées de plus de trente jours (appelé à l'ouverture).
+#[cfg_attr(test, allow(dead_code))]
+pub fn purger_les_copies(cwd: &Path) {
+    let limite = Duration::from_secs(COPIES_JOURS * 86_400);
+    for dossier in [crate::config::dossier_appli().join("copies"), cwd.join(".atelier").join("collages")] {
+        for e in std::fs::read_dir(dossier).into_iter().flatten().flatten() {
+            let vieux = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|d| d.elapsed().ok()).is_some_and(|age| age > limite);
+            if vieux && e.file_type().is_ok_and(|t| t.is_file()) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// Écrit le fichier d'un seul coup : le contenu va d'abord dans un fichier voisin, qui prend ensuite la place de
+/// l'ancien. Un disque plein ou une coupure ne laisse donc jamais un fichier à moitié écrit.
+fn ecrire_d_un_coup(chemin: &Path, contenu: &[u8]) -> std::io::Result<()> {
+    let nom = chemin.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let voisin = chemin.with_file_name(format!(".{nom}.atelier-{}", std::process::id()));
+    if let Err(e) = std::fs::write(&voisin, contenu) {
+        let _ = std::fs::remove_file(&voisin);
+        return Err(e);
+    }
+    if std::fs::rename(&voisin, chemin).is_ok() {
+        return Ok(());
+    }
+    // le fichier est tenu par un autre programme, ou c'est un lien : écriture directe (le contenu tient sur le disque)
+    let direct = std::fs::write(chemin, contenu);
+    let _ = std::fs::remove_file(&voisin);
+    direct
+}
+
 fn enregistrer(etat: &mut EtatOutils, chemin: &Path, ancien: Option<Vec<u8>>, contenu: Vec<u8>) -> Result<(), String> {
     if let Some(parent) = chemin.parent() {
         std::fs::create_dir_all(parent).map_err(|e| tm!("Création du dossier impossible : {e}", e = e))?;
     }
-    std::fs::write(chemin, &contenu).map_err(|e| tm!("Écriture impossible : {e}", e = e))?;
+    if let Some(a) = &ancien {
+        copie_de_securite(chemin, a);
+    }
+    ecrire_d_un_coup(chemin, &contenu).map_err(|e| tm!("Écriture impossible : {e}", e = e))?;
     etat.sauvegardes.push(Sauvegarde { chemin: chemin.to_path_buf(), ancien, ecrit: contenu });
     etat.lus.insert(cle(chemin), date_modif(chemin));
     Ok(())
@@ -715,9 +848,27 @@ fn parcourir(base: &Path) -> ignore::Walk {
         .build()
 }
 
-fn lister(cfg: &Config, args: &Value, annule: &Arc<AtomicBool>) -> Sortie {
-    let Some(p) = chaine(args, "pattern") else { return Sortie::echec(tm!("Il manque pattern.")) };
+/// Le dossier où Glob cherche et le motif à y appliquer. Un motif qui commence par un chemin complet
+/// (« C:/projet/src/**/*.rs ») donne sa partie fixe comme dossier.
+pub fn base_et_motif(cfg: &Config, args: &Value) -> (PathBuf, String) {
+    let p = chaine(args, "pattern").unwrap_or("");
     let base = chaine(args, "path").filter(|s| !s.trim().is_empty()).map(|s| resoudre(cfg, s)).unwrap_or_else(|| cfg.cwd.clone());
+    let propre = p.trim().replace('\\', "/");
+    let morceaux: Vec<&str> = propre.split('/').collect();
+    let coupe = morceaux.iter().position(|m| m.contains(['*', '?', '[', '{'])).unwrap_or(morceaux.len().saturating_sub(1));
+    let (fixe, reste) = (morceaux[..coupe].join("/"), morceaux[coupe..].join("/"));
+    if Path::new(&propre).is_absolute() && !fixe.is_empty() && !reste.is_empty() {
+        return (resoudre(cfg, &format!("{fixe}/")), reste);
+    }
+    (base, p.to_string())
+}
+
+fn lister(cfg: &Config, args: &Value, annule: &Arc<AtomicBool>) -> Sortie {
+    if chaine(args, "pattern").is_none() {
+        return Sortie::echec(tm!("Il manque pattern."));
+    }
+    let (base, p) = base_et_motif(cfg, args);
+    let p = p.as_str();
     if !base.is_dir() {
         return Sortie::echec(tm!("Dossier introuvable : {dossier}", dossier = base.display()));
     }
@@ -740,7 +891,7 @@ fn lister(cfg: &Config, args: &Value, annule: &Arc<AtomicBool>) -> Sortie {
         }
     }
     if trouves.is_empty() {
-        return Sortie::ok(tm!("Aucun fichier ne correspond.").to_string(), tm!("aucun fichier"));
+        return Sortie::ok(tm!("Aucun fichier ne correspond. (Les fichiers écartés par .gitignore ne sont pas listés.)").to_string(), tm!("aucun fichier"));
     }
     trouves.sort_by(|a, b| b.0.cmp(&a.0));
     let total = trouves.len();
@@ -786,6 +937,8 @@ fn chercher(cfg: &Config, args: &Value, annule: &Arc<AtomicBool>) -> Sortie {
     let mut nb_fichiers = 0usize;
     let mut coupe = false;
     let interdites = crate::permissions::lectures_interdites(cfg);
+    let seul = base.is_file();
+    let mut sautes: Vec<String> = Vec::new();
     'fichiers: for entree in parcourir(&base).flatten() {
         if annule.load(Ordering::Relaxed) {
             return Sortie::echec(tm!("Interrompu."));
@@ -804,7 +957,10 @@ fn chercher(cfg: &Config, args: &Value, annule: &Arc<AtomicBool>) -> Sortie {
         if crate::permissions::lecture_interdite(&interdites, chemin) {
             continue;
         }
-        if entree.metadata().map(|m| m.len() > 5_000_000).unwrap_or(true) {
+        // un fichier nommé par « path » est toujours fouillé ; dans un dossier, les très gros sont sautés et comptés
+        let plafond_octets = if seul { FICHIER_EN_MEMOIRE_MAX } else { RECHERCHE_OCTETS_MAX };
+        if entree.metadata().map(|m| m.len() > plafond_octets).unwrap_or(true) {
+            sautes.push(chemin.display().to_string());
             continue;
         }
         let Ok(octets) = std::fs::read(chemin) else { continue };
@@ -863,8 +1019,17 @@ fn chercher(cfg: &Config, args: &Value, annule: &Arc<AtomicBool>) -> Sortie {
         }
     }
     let resultats: Vec<String> = resultats.into_iter().skip(saut).collect();
+    let note_sautes = if sautes.is_empty() {
+        String::new()
+    } else {
+        tm!(
+            "\n[{n} fichier(s) trop gros n'ont pas été fouillés : {liste}. Pour y chercher, donnez le fichier lui-même dans path, ou lisez-le par morceaux avec Read.]",
+            n = sautes.len(),
+            liste = sautes.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+        )
+    };
     if resultats.is_empty() {
-        return Sortie::ok(tm!("Aucun résultat.").to_string(), tm!("aucun résultat"));
+        return Sortie::ok(format!("{}{note_sautes}", tm!("Aucun résultat.")), tm!("aucun résultat"));
     }
     let mut texte = resultats.join("\n");
     if coupe {
@@ -880,7 +1045,7 @@ fn chercher(cfg: &Config, args: &Value, annule: &Arc<AtomicBool>) -> Sortie {
         _ if nb_fichiers > 1 => tm!("{nb_fichiers} fichiers", nb_fichiers = nb_fichiers),
         _ => tm!("{nb_fichiers} fichier", nb_fichiers = nb_fichiers),
     };
-    Sortie::ok(tronquer_milieu(&texte, SORTIE_MAX), apercu)
+    Sortie::ok(format!("{}{note_sautes}", tronquer_milieu(&texte, SORTIE_MAX)), apercu)
 }
 
 // ------------------------------------------------------------------------------------------ commandes
@@ -909,12 +1074,44 @@ fn tuer(pid: u32, enfant: &mut std::process::Child) {
 
 /// Ce qu'une commande écrit, lu dans un fil à part.
 struct Tube {
-    recu: Arc<Mutex<Vec<u8>>>,
+    recu: Arc<Mutex<Recu>>,
     fil: std::thread::JoinHandle<()>,
 }
 
+/// Ce qu'une commande a écrit : le début, et la fin quand il y en a trop (c'est souvent là qu'est l'erreur).
+#[derive(Default)]
+struct Recu {
+    debut: Vec<u8>,
+    fin: std::collections::VecDeque<u8>,
+    perdus: usize,
+}
+
+impl Recu {
+    fn ajouter(&mut self, bloc: &[u8]) {
+        let moitie = TUBE_OCTETS_MAX / 2;
+        let place = moitie.saturating_sub(self.debut.len()).min(bloc.len());
+        self.debut.extend_from_slice(&bloc[..place]);
+        self.fin.extend(&bloc[place..]);
+        if self.fin.len() > moitie {
+            let trop = self.fin.len() - moitie;
+            self.fin.drain(..trop);
+            self.perdus += trop;
+        }
+    }
+
+    fn texte(&self) -> String {
+        let fin: Vec<u8> = self.fin.iter().copied().collect();
+        let mut t = String::from_utf8_lossy(&self.debut).to_string();
+        if self.perdus > 0 {
+            t.push_str(&format!("\n{}\n", tm!("[... {n} octets retirés au milieu de la sortie, trop longue ...]", n = self.perdus)));
+        }
+        t.push_str(&String::from_utf8_lossy(&fin));
+        t
+    }
+}
+
 fn lire_tube<R: Read + Send + 'static>(mut tube: R) -> Tube {
-    let recu = Arc::new(Mutex::new(Vec::new()));
+    let recu = Arc::new(Mutex::new(Recu::default()));
     let r = recu.clone();
     let fil = std::thread::spawn(move || {
         let mut bloc = [0u8; 8192];
@@ -922,10 +1119,7 @@ fn lire_tube<R: Read + Send + 'static>(mut tube: R) -> Tube {
             if n == 0 {
                 break;
             }
-            let mut tout = r.lock().unwrap();
-            if tout.len() < 4_000_000 {
-                tout.extend_from_slice(&bloc[..n]);
-            }
+            r.lock().unwrap().ajouter(&bloc[..n]);
         }
     });
     Tube { recu, fil }
@@ -939,7 +1133,7 @@ impl Tube {
             std::thread::sleep(Duration::from_millis(5));
         }
         let fini = self.fil.is_finished();
-        let texte = String::from_utf8_lossy(&self.recu.lock().unwrap()).to_string();
+        let texte = self.recu.lock().unwrap().texte();
         (texte, fini)
     }
 }
@@ -967,7 +1161,7 @@ pub fn lancer_commande(cfg: &Config, commande: &str, delai_demande: Option<u64>,
     let (exe, mut options) = programme_shell();
     let complete = if cfg!(windows) {
         format!(
-            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'\n{commande}\nif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}"
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'\n{commande}\n$atelierOk = $?\nif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\nif (-not $atelierOk) {{ exit {CODE_CMDLET} }}"
         )
     } else {
         commande.to_string()
@@ -1044,6 +1238,11 @@ pub fn lancer_commande(cfg: &Config, commande: &str, delai_demande: Option<u64>,
     if note.is_empty() && !(fini_s && fini_e) {
         texte.push_str(tm!("\n[la commande est finie, mais un programme qu'elle a lancé tourne encore en arrière-plan]"));
     }
+    // une cmdlet qui a échoué en silence (« -ErrorAction SilentlyContinue ») n'est pas un échec : il faut un message d'erreur
+    let code = match code {
+        Some(CODE_CMDLET) => Some(if se.trim().is_empty() { 0 } else { 1 }),
+        autre => autre,
+    };
     let echec = !note.is_empty() || code.is_some_and(|c| c != 0);
     if let Some(c) = code.filter(|&c| c != 0) {
         texte.push_str(&tm!("\n[code de sortie : {c}]", c = c));
@@ -1066,6 +1265,77 @@ pub fn lancer_commande(cfg: &Config, commande: &str, delai_demande: Option<u64>,
         }
     };
     Sortie { texte, erreur: echec, apercu, vue: Vue::Rien }
+}
+
+/// Lance une commande en fond : elle tourne à côté, sa sortie s'écrit dans un fichier, et la main revient tout de suite.
+fn lancer_en_fond(cfg: &Config, etat: &mut EtatOutils, commande: &str) -> Sortie {
+    // les commandes finies depuis longtemps sortent de la liste
+    let lances = etat.fonds_lances;
+    etat.fonds.retain_mut(|f| f.programme.termine().is_none() || f.numero + 8 > lances);
+    let mut en_cours = 0;
+    for f in etat.fonds.iter_mut() {
+        en_cours += usize::from(f.programme.termine().is_none());
+    }
+    if en_cours >= 4 {
+        return Sortie::echec(tm!("Quatre commandes tournent déjà en fond : arrêtez-en une avec Background (action stop) avant d'en lancer une autre."));
+    }
+    let (exe, options) = programme_shell();
+    let mut cmd: Vec<String> = std::iter::once(exe).chain(options).map(str::to_string).collect();
+    cmd.push(if cfg!(windows) { format!("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'\n{commande}") } else { commande.to_string() });
+    etat.fonds_lances += 1;
+    let numero = etat.fonds_lances;
+    let nom = format!("sorties/fond-{}-{}-{numero}.log", crate::session::horodatage(), std::process::id());
+    let journal = crate::config::dossier_appli().join(&nom);
+    let _ = std::fs::create_dir_all(crate::config::dossier_appli().join("sorties"));
+    let muet: crate::moteur::SurLigne = Arc::new(|_| {});
+    match crate::moteur::lancer_programme(&cmd, Some(&cfg.cwd), &nom, false, &muet) {
+        Ok(programme) => {
+            etat.fonds.push(Fond { numero, commande: commande.to_string(), journal: journal.clone(), programme });
+            Sortie::ok(
+                tm!(
+                    "Commande lancée en fond, numéro {numero}. Sa sortie s'écrit dans {fichier}. Pour voir où elle en est : Background (action list). Pour l'arrêter : Background (action stop, id {numero}). Elle s'arrête d'elle-même à la fin de la conversation.",
+                    numero = numero,
+                    fichier = journal.display()
+                ),
+                tm!("lancée en fond, n° {numero}", numero = numero),
+            )
+        }
+        Err(e) => Sortie::echec(tm!("Impossible de lancer la commande : {e}", e = e)),
+    }
+}
+
+fn commandes_en_fond(etat: &mut EtatOutils, args: &Value) -> Sortie {
+    match chaine(args, "action").unwrap_or("list") {
+        "stop" => {
+            let Some(id) = entier(args, "id") else { return Sortie::echec(tm!("Il manque id (le numéro de la commande à arrêter).")) };
+            let Some(f) = etat.fonds.iter_mut().find(|f| u64::from(f.numero) == id) else {
+                return Sortie::echec(tm!("Aucune commande en fond ne porte le numéro {id}.", id = id));
+            };
+            if let Some(code) = f.programme.termine() {
+                return Sortie::ok(tm!("La commande {id} était déjà finie (code {code}).", id = id, code = code), tm!("déjà finie"));
+            }
+            f.programme.arreter();
+            Sortie::ok(tm!("Commande {id} arrêtée.", id = id), tm!("arrêtée"))
+        }
+        _ => {
+            if etat.fonds.is_empty() {
+                return Sortie::ok(tm!("Aucune commande en fond.").to_string(), tm!("aucune"));
+            }
+            let mut texte = String::new();
+            let mut en_cours = 0;
+            for f in etat.fonds.iter_mut() {
+                let etat_f = match f.programme.termine() {
+                    Some(code) => tm!("finie (code {code})", code = code),
+                    None => {
+                        en_cours += 1;
+                        tm!("en cours depuis {n} s", n = f.programme.debut.elapsed().as_secs())
+                    }
+                };
+                texte.push_str(&format!("[{}] {} : {}\n{}\n{}\n\n", f.numero, etat_f, couper(&f.commande.replace('\n', " ⏎ "), 200), f.journal.display(), f.programme.fin_du_journal(12)));
+            }
+            Sortie::ok(tronquer_milieu(texte.trim_end(), SORTIE_MAX), tm!("{n} en cours", n = en_cours))
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------ web
@@ -1111,10 +1381,41 @@ fn page_web(http: &ureq::Agent, args: &Value) -> Sortie {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Sortie::echec(tm!("L'adresse doit commencer par http:// ou https://"));
     }
-    let rep = match http.get(url).timeout(Duration::from_secs(25)).call() {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, _)) => return Sortie::echec(tm!("Le site a répondu une erreur {code}.", code = code)),
-        Err(e) => return Sortie::echec(tm!("Téléchargement impossible : {e}", e = e)),
+    // L'accord de la personne vaut pour ce site : une redirection n'est suivie que si elle y reste. Vers un autre
+    // site (ou une adresse du réseau local), le modèle doit redemander, et la personne revoit l'adresse.
+    let sans_suite = {
+        let mut b = ureq::AgentBuilder::new().redirects(0).timeout_connect(Duration::from_secs(4)).user_agent(concat!("atelier/", env!("CARGO_PKG_VERSION")));
+        if let Ok(tls) = native_tls::TlsConnector::new() {
+            b = b.tls_connector(Arc::new(tls));
+        }
+        b.build()
+    };
+    let _ = http;
+    let mut adresse = url.to_string();
+    let mut sauts = 0;
+    let rep = loop {
+        let rep = match sans_suite.get(&adresse).timeout(Duration::from_secs(25)).call() {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, _)) => return Sortie::echec(tm!("Le site a répondu une erreur {code}.", code = code)),
+            Err(e) => return Sortie::echec(tm!("Téléchargement impossible : {e}", e = e)),
+        };
+        if !(300..400).contains(&rep.status()) {
+            break rep;
+        }
+        let Some(cible) = rep.header("location").map(str::to_string) else { break rep };
+        let cible = if cible.starts_with("http://") || cible.starts_with("https://") {
+            cible
+        } else if let Some(chemin) = cible.strip_prefix('/') {
+            let racine: String = adresse.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
+            format!("{racine}/{chemin}")
+        } else {
+            return Sortie::echec(tm!("La page renvoie vers une adresse que cet outil ne sait pas suivre : {cible}", cible = cible));
+        };
+        sauts += 1;
+        if domaine(&cible) != domaine(url) || sauts > 5 {
+            return Sortie::echec(tm!("La page renvoie vers une autre adresse : {cible}. Si elle est utile, demandez-la avec WebFetch.", cible = cible));
+        }
+        adresse = cible;
     };
     let genre = rep.content_type().to_string();
     let mut octets = Vec::new();
@@ -1133,7 +1434,10 @@ fn taches(etat: &mut EtatOutils, args: &Value) -> Sortie {
     // Certains modèles envoient la liste sous forme de texte JSON : on accepte les deux.
     let liste = match args.get("todos") {
         Some(Value::Array(a)) => a.clone(),
-        Some(Value::String(s)) => serde_json::from_str::<Vec<Value>>(s).unwrap_or_default(),
+        Some(Value::String(s)) => match serde_json::from_str::<Vec<Value>>(s) {
+            Ok(l) => l,
+            Err(_) => return Sortie::echec(tm!("todos n'est pas une liste lisible : la liste des étapes n'a pas changé. Envoyez un tableau d'objets {content, status}.")),
+        },
         _ => return Sortie::echec(tm!("Il manque todos (une liste d'étapes).")),
     };
     let nouvelles: Vec<Tache> = liste
@@ -1177,12 +1481,17 @@ pub fn executer(
             let Some(c) = chaine(args, "command").filter(|c| !c.trim().is_empty()) else {
                 return Sortie::echec(tm!("Il manque command."));
             };
+            if booleen(args, "run_in_background") {
+                return lancer_en_fond(cfg, etat, c);
+            }
             lancer_commande(cfg, c, entier(args, "timeout_ms"), annule)
         }
+        "Background" => commandes_en_fond(etat, args),
         "TodoWrite" => taches(etat, args),
         "WebFetch" => page_web(http, args),
         "GenerateImage" => Sortie::echec(tm!("La création d'images n'est pas disponible ici.")),
         "Screenshot" | "Click" | "Type" if !cfg.ecran => Sortie::echec(tm!("Le pilotage de l'écran n'est pas activé. La personne peut l'activer avec le réglage « screen_control » ou l'option --screen, dans la fenêtre d'Atelier.")),
+        "Screenshot" if !cfg.lit_les_images() => Sortie::echec(tm!("Le modèle en service ne sait pas lire les images : une capture d'écran ne lui servirait à rien. Dites-le à la personne.")),
         "Screenshot" => match crate::ecran::photographier(chaine(args, "window")) {
             Ok(capture) => {
                 etat.image_en_attente = Some(capture.png);
@@ -1199,7 +1508,7 @@ pub fn executer(
             Err(e) => Sortie::echec(e),
         },
         autre => Sortie::echec(tm!(
-            "L'outil « {autre} » n'existe pas. Outils disponibles : Read, Write, Edit, Glob, Grep, Shell, TodoWrite, WebFetch, Agent.",
+            "L'outil « {autre} » n'existe pas. Outils disponibles : Read, Write, Edit, Glob, Grep, Shell, Background, TodoWrite, WebFetch, Agent.",
             autre = autre
         )),
     }
@@ -1219,6 +1528,7 @@ pub fn nom_canonique(nom: &str) -> String {
         "todowrite" | "todo_write" | "todo" | "update_todos" => "TodoWrite",
         "webfetch" | "web_fetch" | "fetch" | "fetch_url" => "WebFetch",
         "agent" | "task" | "subagent" => "Agent",
+        "background" | "bash_output" | "shell_output" | "kill_shell" | "background_tasks" => "Background",
         "generateimage" | "generate_image" | "create_image" | "image_generation" | "text_to_image" | "generer_image" => "GenerateImage",
         "screenshot" | "capture" | "take_screenshot" => "Screenshot",
         "click" | "mouse_click" | "left_click" | "clic" => "Click",

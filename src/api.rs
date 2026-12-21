@@ -135,6 +135,36 @@ pub fn sante(base_url: &str, delai: Duration) -> Option<Sante> {
     })
 }
 
+/// Ce qu'un autre programme dit du modèle chargé : la taille réelle de sa mémoire (0 si elle n'est pas dite) et s'il
+/// lit les images (None si ce n'est pas dit). LM Studio le dit sur « /api/v0/models », Ollama sur « /api/ps ».
+/// Sans cela, la taille serait supposée, et un serveur réglé plus petit couperait la conversation sans prévenir.
+pub fn details_externes(base_url: &str, modele: &str, delai: Duration) -> (u64, Option<bool>) {
+    let agent = agent_court(base_url, delai);
+    let lire = |chemin: &str| -> Option<Value> {
+        let mut demande = agent.get(&format!("{base_url}{chemin}"));
+        if let Some(c) = cle() {
+            demande = demande.set("Authorization", &format!("Bearer {c}"));
+        }
+        serde_json::from_reader(demande.call().ok()?.into_reader()).ok()
+    };
+    details_depuis(lire("/api/v0/models").as_ref(), None, modele).or_else(|| details_depuis(None, lire("/api/ps").as_ref(), modele)).unwrap_or((0, None))
+}
+
+/// Lit la réponse de LM Studio (`lm`) ou d'Ollama (`ollama`) pour ce modèle. None si le modèle n'y est pas.
+fn details_depuis(lm: Option<&Value>, ollama: Option<&Value>, modele: &str) -> Option<(u64, Option<bool>)> {
+    let pareil = |nom: Option<&str>| nom.is_some_and(|n| n.eq_ignore_ascii_case(modele) || n.eq_ignore_ascii_case(&format!("{modele}:latest")));
+    if let Some(liste) = lm.and_then(|v| v.get("data")).and_then(Value::as_array) {
+        let m = liste.iter().find(|m| pareil(m.get("id").and_then(Value::as_str)))?;
+        // la taille n'est sûre que pour un modèle chargé : « max_context_length » n'est que le plus grand réglage possible
+        let taille = m.get("loaded_context_length").and_then(Value::as_u64).unwrap_or(0);
+        let vision = m.get("type").and_then(Value::as_str).map(|t| t == "vlm");
+        return Some((taille, vision));
+    }
+    let liste = ollama.and_then(|v| v.get("models")).and_then(Value::as_array)?;
+    let m = liste.iter().find(|m| pareil(m.get("name").and_then(Value::as_str)) || pareil(m.get("model").and_then(Value::as_str)))?;
+    Some((m.get("context_length").and_then(Value::as_u64).unwrap_or(0), None))
+}
+
 /// Les modèles que propose un serveur « comme OpenAI » (LM Studio, Ollama, llama.cpp...) : sa page « /v1/models ».
 /// Les modèles qui ne savent pas discuter (« embed... ») sont écartés. Rien si le serveur ne répond pas.
 pub fn lister_modeles(base_url: &str, cle: Option<String>, delai: Duration) -> Option<Vec<String>> {
@@ -325,7 +355,14 @@ pub fn discuter(
             }
             if let Some(liste) = delta.get("tool_calls").and_then(Value::as_array) {
                 for a in liste {
-                    let i = a.get("index").and_then(Value::as_u64).unwrap_or(r.appels.len() as u64) as usize;
+                    // sans numéro d'ordre (certains serveurs) : un nouvel identifiant ouvre un appel, le reste suit le dernier
+                    let i = match a.get("index").and_then(Value::as_u64) {
+                        Some(i) => i as usize,
+                        None => match a.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+                            Some(id) => r.appels.iter().position(|x| x.id == id).unwrap_or(r.appels.len()),
+                            None => r.appels.len().saturating_sub(1),
+                        },
+                    };
                     while r.appels.len() <= i {
                         r.appels.push(AppelOutil::default());
                     }
@@ -364,17 +401,23 @@ pub fn discuter(
     Ok(r)
 }
 
-/// Une question simple, sans outils ni affichage : sert aux résumés.
+/// Une question simple, sans affichage : sert aux résumés. `outils` : la même liste d'outils que le travail en
+/// cours (le modèle ne doit pas s'en servir) ; ainsi le serveur reconnaît le début de la conversation qu'il a déjà lu.
+#[allow(clippy::too_many_arguments)]
 pub fn demander_simple(
     agent: &ureq::Agent,
     base_url: &str,
     modele: &str,
     messages: Vec<Value>,
+    outils: Option<&Value>,
     effort: &str,
     annule: &Arc<AtomicBool>,
     sur: &mut dyn FnMut(Flux),
 ) -> Result<Reponse, ErreurApi> {
-    let mut corps = json!({ "messages": messages, "stream": true, "return_progress": true });
+    let mut corps = json!({ "messages": messages, "stream": true, "return_progress": true, "stream_options": {"include_usage": true} });
+    if let Some(o) = outils {
+        corps["tools"] = o.clone();
+    }
     // sans effort (moteur autre que Strata), rien n'est demandé : Ollama refuse la réflexion aux modèles qui n'en ont pas
     if !effort.is_empty() {
         corps["reasoning_effort"] = json!(effort);
@@ -421,5 +464,19 @@ mod essais_moteur_externe {
         assert!(s.charge);
         assert!(s.modele.is_empty(), "le modèle choisi par la personne ne doit pas être remplacé");
         assert!(sante("http://127.0.0.1:9", Duration::from_millis(300)).is_none());
+    }
+
+    #[test]
+    fn la_taille_de_memoire_d_un_autre_programme_est_lue() {
+        let lm = json!({"data": [
+            {"id": "qwen3-8b", "type": "llm", "state": "loaded", "max_context_length": 131072, "loaded_context_length": 8192},
+            {"id": "gemma-3-12b", "type": "vlm", "state": "not-loaded", "max_context_length": 131072}]});
+        assert_eq!(details_depuis(Some(&lm), None, "qwen3-8b"), Some((8192, Some(false))));
+        // pas chargé : la taille n'est pas connue, mais on sait qu'il lit les images
+        assert_eq!(details_depuis(Some(&lm), None, "gemma-3-12b"), Some((0, Some(true))));
+        assert_eq!(details_depuis(Some(&lm), None, "inconnu"), None);
+        let ollama = json!({"models": [{"name": "gemma4:latest", "model": "gemma4:latest", "context_length": 4096}]});
+        assert_eq!(details_depuis(None, Some(&ollama), "gemma4"), Some((4096, None)));
+        assert_eq!(details_depuis(None, Some(&ollama), "autre"), None);
     }
 }

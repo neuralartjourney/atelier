@@ -64,6 +64,88 @@ fn demande_feu_vert(texte: &str) -> bool {
 
 /// Relances d'affilée, sans aucun outil utilisé entre elles, avant de rendre la main pour de bon.
 const RELANCES_MAX: u32 = 3;
+/// Le même appel avec le même résultat, d'affilée : un rappel à la troisième fois, l'arrêt à la cinquième.
+const REPETITIONS_RAPPEL: u32 = 3;
+const REPETITIONS_ARRET: u32 = 5;
+/// Le même appel d'affilée, quel que soit son résultat (une commande dont la sortie change un peu à chaque fois).
+const MEMES_APPELS_RAPPEL: u32 = 6;
+const MEMES_APPELS_ARRET: u32 = 10;
+/// Après une coupure passagère du moteur : les attentes, en secondes, avant chaque nouvel essai.
+const ATTENTES_REESSAI_S: [u64; 2] = [3, 8];
+
+/// Les appels d'outils qu'un modèle a écrits dans son texte (« <tool_call>{...}</tool_call> », ou un objet JSON seul)
+/// au lieu de les passer au serveur. Renvoie le texte sans ces blocs et les appels (nom, arguments). Seuls les outils
+/// de `connus` comptent : un exemple de JSON dans une réponse n'est pas un appel.
+fn appels_dans_le_texte(texte: &str, connus: &[String]) -> Option<(String, Vec<(String, Value)>)> {
+    let lire = |brut: &str| -> Option<(String, Value)> {
+        let v: Value = serde_json::from_str(brut.trim()).ok()?;
+        let nom = tools::nom_canonique(v.get("name").and_then(Value::as_str)?);
+        if !connus.contains(&nom) {
+            return None;
+        }
+        let args = match v.get("arguments").or_else(|| v.get("parameters")) {
+            Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok().filter(Value::is_object)?,
+            Some(o) if o.is_object() => o.clone(),
+            None => json!({}),
+            _ => return None,
+        };
+        Some((nom, args))
+    };
+    let balises = regex::Regex::new(r"(?s)<tool_call>\s*(\{.*?\})\s*</tool_call>").unwrap();
+    let trouves: Vec<(String, Value)> = balises.captures_iter(texte).filter_map(|c| lire(&c[1])).collect();
+    if !trouves.is_empty() {
+        return Some((balises.replace_all(texte, "").trim().to_string(), trouves));
+    }
+    // toute la réponse est un objet JSON, parfois dans un bloc de code
+    let seul = texte.trim();
+    let seul = seul.strip_prefix("```json").or_else(|| seul.strip_prefix("```")).map_or(seul, |r| r.trim_end_matches('`'));
+    lire(seul).map(|a| (String::new(), vec![a]))
+}
+
+/// Les messages de la personne qui se suivent sont réunis en un seul pour l'envoi : certains modèles refusent deux
+/// messages de suite du même côté. La conversation gardée n'est pas changée.
+fn reunir_les_suites(messages: Vec<Value>) -> Vec<Value> {
+    let parties = |c: &Value| -> Vec<Value> {
+        match c {
+            Value::Array(p) => p.clone(),
+            autre => vec![json!({"type": "text", "text": autre.as_str().unwrap_or("")})],
+        }
+    };
+    let mut sortie: Vec<Value> = Vec::with_capacity(messages.len());
+    for m in messages {
+        let de_la_personne = |x: &Value| x.get("role").and_then(Value::as_str) == Some("user");
+        match sortie.last_mut().filter(|d| de_la_personne(d) && de_la_personne(&m)) {
+            Some(dernier) => {
+                dernier["content"] = match (&dernier["content"], &m["content"]) {
+                    (Value::String(a), Value::String(b)) => json!(format!("{a}\n\n{b}")),
+                    (a, b) => Value::Array(parties(a).into_iter().chain(parties(b)).collect()),
+                };
+            }
+            None => sortie.push(m),
+        }
+    }
+    sortie
+}
+
+/// Remplace par un repère les longs textes des appels Write et Edit déjà exécutés : le fichier est sur le disque.
+fn raccourcir_arguments(m: &mut Value, max: usize) {
+    let Some(appels) = m.get_mut("tool_calls").and_then(Value::as_array_mut) else { return };
+    for a in appels {
+        let Some(brut) = a.pointer("/function/arguments").and_then(Value::as_str) else { continue };
+        if brut.chars().count() <= max {
+            continue;
+        }
+        let Ok(mut args) = serde_json::from_str::<Value>(brut) else { continue };
+        let Some(o) = args.as_object_mut() else { continue };
+        for cle in ["content", "new_string", "old_string"] {
+            if let Some(t) = o.get(cle).and_then(Value::as_str).filter(|t| t.chars().count() > max / 2) {
+                let court = tools::tronquer_milieu(t, (max / 4).max(200));
+                o.insert(cle.to_string(), json!(court));
+            }
+        }
+        a["function"]["arguments"] = json!(args.to_string());
+    }
+}
 
 /// Le nombre de jetons à partir duquel la conversation est résumée d'office.
 /// La règle : mémoire du modèle, moins la place de la réponse (20000 au plus), moins 13000 ;
@@ -94,6 +176,8 @@ pub enum Ev {
     Activite(String),
     /// Où en est un outil long (la création d'une image).
     Avancement(String),
+    /// La taille de mémoire du modèle vient d'être lue auprès d'un autre programme.
+    Memoire(u64),
     Usage { usage: Usage, vitesse: Option<f64> },
     Info(String),
     Erreur(String),
@@ -160,6 +244,10 @@ pub struct Agent {
     demandes: Vec<String>,
     pub session: Session,
     pub fichiers_memoire: Vec<PathBuf>,
+    /// La personne a refusé une action de l'assistant secondaire : le travail principal doit s'arrêter aussi.
+    refus_secondaire: bool,
+    /// L'avis « taille de mémoire supposée » a déjà été donné pour ce modèle.
+    avis_memoire: String,
 }
 
 fn consigne_resume() -> &'static str {
@@ -276,6 +364,10 @@ fn joindre_images(cfg: &Config, texte: &str) -> (Value, Vec<String>) {
     let re = regex::Regex::new(r#"(?i)"([^"\r\n]+\.(?:png|jpe?g|gif|bmp|webp))"|([^\s"]+\.(?:png|jpe?g|gif|bmp|webp))"#).unwrap();
     let mut images = Vec::new();
     let mut ecartees = Vec::new();
+    if !cfg.lit_les_images() {
+        // un modèle sans vision peut refuser toute la demande : l'image n'est pas jointe, son chemin reste dans le texte
+        return (json!(texte), ecartees);
+    }
     for c in re.captures_iter(texte) {
         let brut = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str()).unwrap_or("");
         let chemin = tools::resoudre(cfg, brut);
@@ -384,6 +476,11 @@ fn faire_tenir(messages: &mut [Value], place: usize) {
             m["content"] = json!(tools::tronquer_milieu(c, part));
         }
     }
+    if messages.iter().map(taille).sum::<usize>() > place {
+        for m in messages.iter_mut() {
+            raccourcir_arguments(m, part);
+        }
+    }
 }
 
 fn raccourcir_pour_resume(messages: &[Value]) -> Vec<Value> {
@@ -401,6 +498,7 @@ fn raccourcir_pour_resume(messages: &[Value]) -> Vec<Value> {
             if let Some(obj) = m.as_object_mut() {
                 obj.remove("reasoning_content");
             }
+            raccourcir_arguments(&mut m, 3000);
             m
         })
         .collect()
@@ -430,6 +528,12 @@ impl Agent {
     pub fn nouveau(cfg: Config) -> Agent {
         let memoire = fichiers_memoire(&cfg);
         let systeme = consignes(&cfg, &memoire);
+        #[cfg(not(test))]
+        {
+            // ménage des vieilles copies de sécurité et captures collées, sans retarder l'ouverture
+            let cwd = cfg.cwd.clone();
+            std::thread::spawn(move || tools::purger_les_copies(&cwd));
+        }
         Agent {
             perms: Arc::new(Mutex::new(Permissions::nouvelles(&cfg))),
             session: Session::nouvelle(&cfg.cwd),
@@ -445,6 +549,8 @@ impl Agent {
             comptes: 0,
             demandes: Vec::new(),
             fichiers_memoire: memoire,
+            refus_secondaire: false,
+            avis_memoire: String::new(),
             cfg,
         }
     }
@@ -518,19 +624,34 @@ impl Agent {
                 let nom = d.pointer("/function/name").and_then(Value::as_str).unwrap_or("");
                 let interdit = self.cfg.outils_interdits.iter().any(|x| tools::nom_canonique(x) == nom);
                 let permis = self.cfg.outils_permis.as_ref().is_none_or(|l| l.iter().any(|x| tools::nom_canonique(x) == nom));
-                !interdit && permis
+                // la liste des étapes est celle du travail principal : un assistant secondaire l'écraserait
+                !interdit && permis && (profondeur == 0 || nom != "TodoWrite")
             })
             .collect()
     }
 
     fn corps(&self, messages: &[Value], profondeur: u8) -> Value {
-        let systeme = if profondeur == 0 { self.systeme.clone() } else { format!("{}\n\n{}", consigne_assistant(), tm!("Dossier de travail : {dossier}. Les commandes de Shell sont du PowerShell. Répondez en français.", dossier = self.cfg.cwd.display())) };
+        let systeme = if profondeur == 0 {
+            self.systeme.clone()
+        } else {
+            format!(
+                "{}\n\n{}",
+                consigne_assistant(),
+                tm!(
+                    "Dossier de travail : {dossier}. Les commandes de Shell sont du {shell}. Répondez dans la langue de la consigne.",
+                    dossier = self.cfg.cwd.display(),
+                    shell = if cfg!(windows) { "PowerShell" } else { "sh" }
+                )
+            )
+        };
         let mut tout = vec![json!({"role": "system", "content": systeme})];
-        tout.extend(messages.iter().map(etiqueter_images));
+        tout.extend(reunir_les_suites(messages.iter().map(etiqueter_images).collect()));
         let mut corps = json!({
             "messages": tout,
             "stream": true,
             "return_progress": true,
+            // sans cette demande, certains serveurs ne donnent pas le compte des jetons d'une réponse au fil de l'eau
+            "stream_options": {"include_usage": true},
         });
         // LM Studio, Ollama : l'effort de réflexion n'est pas envoyé (Ollama refuse la réflexion aux modèles qui n'en ont pas)
         if self.cfg.externe.is_none() {
@@ -553,6 +674,7 @@ impl Agent {
     pub fn tour(&mut self, texte: &str, f: &mut dyn Facade) -> Result<String, String> {
         self.annule.store(false, Ordering::Relaxed);
         self.coupe.store(false, Ordering::Relaxed);
+        self.lire_le_moteur_externe(f);
         let (contenu, ecartees) = joindre_images(&self.cfg, texte);
         if !ecartees.is_empty() {
             f.emettre(Ev::Info(t!(
@@ -565,6 +687,7 @@ impl Agent {
         let mut messages = std::mem::take(&mut self.messages);
         let avant = messages.len();
         self.demandes = vec![texte.to_string()];
+        self.perms.lock().unwrap().citer(texte);
         messages.push(json!({"role": "user", "content": contenu}));
         let resultat = self.boucle(&mut messages, f, 0);
         if resultat.is_err() && messages.len() == avant + 1 {
@@ -590,9 +713,18 @@ impl Agent {
         // points d'étape : nombre d'étapes avec outils depuis le dernier point ; `pause` : la prochaine réponse est le point
         let mut etapes = 0u32;
         let mut pause = false;
+        // la même étape refaite d'affilée (un petit modèle qui tourne en rond)
+        let (mut derniere_etape, mut repetitions) = (String::new(), 0u32);
+        let (mut derniers_appels, mut memes_appels) = (String::new(), 0u32);
+        let mut reessais = 0usize;
+        let connus: Vec<String> = self.outils(profondeur).iter().filter_map(|d| d.pointer("/function/name").and_then(Value::as_str).map(str::to_string)).collect();
         for _ in 0..self.cfg.max_turns {
             if self.annule() {
                 return Err(t!("Interrompu.").to_string());
+            }
+            if !principal && !reessai_contexte && self.cfg.max_context > 0 && jetons_estimes(messages) + 6000 >= seuil_compactage(&self.cfg) {
+                // un assistant secondaire n'est pas résumé : ses longs résultats sont raccourcis avant de déborder
+                *messages = raccourcir_pour_resume(messages);
             }
             if principal && !resume_rate && self.contexte_presque_plein(messages) {
                 if let Err(e) = self.compacter(messages, f, true) {
@@ -644,7 +776,7 @@ impl Agent {
             if principal {
                 self.genere.store(false, Ordering::Relaxed);
             }
-            let rep = match rep {
+            let mut rep = match rep {
                 Ok(r) => r,
                 Err(ErreurApi::Annule) if principal && !self.annule() && self.coupe.swap(false, Ordering::Relaxed) => {
                     // « Envoyer maintenant » : la réponse en cours est abandonnée, le message de la personne entre
@@ -673,8 +805,35 @@ impl Agent {
                     *messages = raccourcir_pour_resume(messages);
                     continue;
                 }
+                Err(e @ (ErreurApi::Injoignable(_) | ErreurApi::Flux(_) | ErreurApi::Serveur(500..=599, _))) if reessais < ATTENTES_REESSAI_S.len() => {
+                    // Une coupure passagère (le moteur redémarre, la connexion tombe) : la personne peut être absente,
+                    // le travail ne s'arrête pas pour si peu.
+                    let attente = ATTENTES_REESSAI_S[reessais];
+                    reessais += 1;
+                    f.emettre(Ev::Info(t!("{raison} Nouvel essai dans {n} s.", raison = e.message(), n = attente)));
+                    let fin = std::time::Instant::now() + Duration::from_secs(attente);
+                    while std::time::Instant::now() < fin {
+                        if self.annule() {
+                            return Err(t!("Interrompu.").to_string());
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    continue;
+                }
                 Err(e) => return Err(e.message()),
             };
+            reessais = 0;
+            if rep.appels.is_empty() && !pause {
+                // l'appel est écrit dans le texte (le serveur ne l'a pas reconnu) : il est exécuté quand même
+                if let Some((reste, trouves)) = appels_dans_le_texte(&rep.texte, &connus) {
+                    rep.texte = reste;
+                    rep.appels = trouves
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (nom, args))| api::AppelOutil { id: format!("texte_{}_{i}", messages.len()), nom, arguments: args.to_string() })
+                        .collect();
+                }
+            }
             // le résumé a fait de la place : si la mémoire se remplit encore plus tard, on pourra résumer de nouveau
             reessai_contexte = false;
             if principal {
@@ -696,7 +855,12 @@ impl Agent {
             for a in &rep.appels {
                 let nom = tools::nom_canonique(&a.nom);
                 let brut = if a.arguments.trim().is_empty() { "{}" } else { a.arguments.as_str() };
-                match serde_json::from_str::<Value>(brut) {
+                // certains modèles envoient l'objet des arguments une fois de trop entre guillemets
+                let lu = serde_json::from_str::<Value>(brut).map(|v| match v {
+                    Value::String(s) => serde_json::from_str::<Value>(&s).unwrap_or(Value::Null),
+                    autre => autre,
+                });
+                match lu {
                     Ok(v) if v.is_object() => appels.push((a.id.clone(), nom, v, None)),
                     _ => appels.push((a.id.clone(), nom, json!({}), Some(tm!(
                         "Les arguments de l'appel ne sont pas un objet JSON valide et n'ont pas pu être lus. Recommencez l'appel avec des arguments corrects. Reçu : {recu}",
@@ -727,10 +891,13 @@ impl Agent {
                     f.emettre(Ev::Info(t!("La réponse a été coupée : la limite de longueur est atteinte. Écrivez « continue » pour la suite.").to_string()));
                 }
                 if rep.texte.trim().is_empty() && rep.fin != "length" && !relance_vide {
-                    // Le modèle a réfléchi sans rien dire : une seule relance.
+                    // Le modèle a réfléchi sans rien dire : une seule relance (une de plus après chaque étape avec outils).
                     relance_vide = true;
                     messages.push(json!({"role": "user", "content": format!("{} {}", entete_rappel(), tm!("Votre dernière réponse était vide. Donnez votre réponse à la personne, ou poursuivez le travail avec vos outils."))}));
                     continue;
+                }
+                if rep.texte.trim().is_empty() && rep.fin != "length" && principal && self.suite.lock().unwrap().is_empty() {
+                    f.emettre(Ev::Info(t!("Le modèle n'a rien répondu, deux fois de suite. Écrivez « continue » pour le relancer.").to_string()));
                 }
                 if principal && self.glisser(messages) {
                     // La personne a écrit pendant le travail : son message est lu avant de s'arrêter.
@@ -751,9 +918,12 @@ impl Agent {
             }
 
             relances = 0;
+            relance_vide = false;
             let mut refuse = false;
+            let (mut etape, mut ces_appels) = (String::new(), String::new());
             for (id, nom, args, illisible) in appels {
                 let resume = tools::resume(&self.cfg, &nom, &args);
+                ces_appels.push_str(&format!("{nom}\u{1}{args}\u{2}"));
                 if principal {
                     f.emettre(Ev::OutilDebut { id: id.clone(), resume: resume.clone() });
                 } else {
@@ -773,8 +943,13 @@ impl Agent {
                 if principal {
                     f.emettre(Ev::OutilFin { id: id.clone(), ok: !sortie.erreur, apercu: sortie.apercu.clone(), vue: sortie.vue.clone() });
                 }
+                etape.push_str(&format!("{nom}\u{1}{args}\u{1}{}\u{2}", sortie.texte));
                 messages.push(json!({"role": "tool", "tool_call_id": id, "name": nom, "content": sortie.texte}));
             }
+            repetitions = if etape == derniere_etape { repetitions + 1 } else { 1 };
+            memes_appels = if ces_appels == derniers_appels { memes_appels + 1 } else { 1 };
+            derniere_etape = etape;
+            derniers_appels = ces_appels;
             if let Some(png) = self.etat.image_en_attente.take() {
                 // Une capture d'écran se montre dans un message à part, après les résultats ; les captures plus
                 // anciennes sont retirées, pour ne garder qu'une image en mémoire.
@@ -795,10 +970,21 @@ impl Agent {
                 self.session.sauver(messages);
             }
             if refuse {
+                if !principal {
+                    self.refus_secondaire = true;
+                }
                 return Ok(String::new());
             }
             if self.annule() {
                 return Err(t!("Interrompu.").to_string());
+            }
+            if repetitions >= REPETITIONS_ARRET || memes_appels >= MEMES_APPELS_ARRET {
+                return Err(t!("L'assistant refaisait la même action sans avancer : il s'est arrêté. Dites-lui comment continuer, ou écrivez « continue ».").to_string());
+            }
+            if repetitions == REPETITIONS_RAPPEL || memes_appels == MEMES_APPELS_RAPPEL {
+                messages.push(json!({"role": "user", "content": format!("{} {}", entete_rappel(), tm!(
+                    "Vous venez de refaire plusieurs fois le même appel d'outil, sans rien de nouveau. Ne le refaites pas : changez d'approche (un autre outil, d'autres arguments, une autre piste), ou dites à la personne ce qui bloque."
+                ))}));
             }
             if principal && self.cfg.point_etape > 0 {
                 etapes += 1;
@@ -820,6 +1006,7 @@ impl Agent {
         for texte in &attente {
             messages.push(json!({"role": "user", "content": contenu_utilisateur(&self.cfg, texte)}));
             self.demandes.push(texte.clone());
+            self.perms.lock().unwrap().citer(texte);
         }
         !attente.is_empty()
     }
@@ -869,7 +1056,12 @@ impl Agent {
             if profondeur > 0 {
                 return (Sortie::echec(tm!("Un assistant secondaire ne peut pas en lancer un autre.")), false);
             }
-            return (self.assistant_secondaire(args, f), false);
+            self.refus_secondaire = false;
+            let sortie = self.assistant_secondaire(args, f);
+            if std::mem::take(&mut self.refus_secondaire) {
+                return (Sortie::echec(tm!("La personne a refusé une action de l'assistant secondaire. Ne la retentez pas : attendez ses consignes.")), true);
+            }
+            return (sortie, false);
         }
         if nom == "GenerateImage" {
             if profondeur > 0 || !self.cfg.cree_des_images() {
@@ -890,13 +1082,17 @@ impl Agent {
         if let Some(nom) = crate::moteur::occupant(&self.cfg) {
             return Sortie::echec(tm!("« {nom} » est ouvert et utilise la carte graphique : aucune image n'a été créée. Dites à la personne de le fermer, puis de redemander.", nom = nom));
         }
+        // un réglage faux se voit avant d'arrêter le modèle de texte : son rechargement coûte cher
+        if let Err(e) = crate::images::verifier(&self.cfg) {
+            return Sortie::echec(e);
+        }
         let en_pause = f.liberer_carte();
         let resultat = crate::images::creer(&self.cfg, &demande, &self.annule, &mut |t| f.emettre(Ev::Avancement(t)));
         let mut suite = String::new();
         if en_pause {
             f.emettre(Ev::Avancement(t!("retour du modèle de texte…").to_string()));
             f.reprendre_carte();
-            if !self.attendre_le_modele() {
+            if !self.attendre_le_modele() && !self.annule() {
                 suite = tm!(" Attention : le modèle de texte n'est pas revenu ; la personne peut le relancer avec /demarrer.").to_string();
             }
         }
@@ -904,10 +1100,10 @@ impl Agent {
             Ok(i) => i,
             Err(e) => return Sortie::echec(format!("{e}{suite}")),
         };
-        let ecriture = chemin.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&chemin, &image.png));
-        if let Err(e) = ecriture {
-            return Sortie::echec(tm!("L'image est faite mais n'a pas pu être enregistrée ({chemin}) : {e}", chemin = chemin.display(), e = e));
-        }
+        let chemin = match crate::images::enregistrer(&chemin, &image.png) {
+            Ok(c) => c,
+            Err(e) => return Sortie::echec(tm!("L'image est faite mais n'a pas pu être enregistrée ({chemin}) : {e}", chemin = chemin.display(), e = e)),
+        };
         let (largeur, hauteur) = crate::images::taille_png(&image.png).unwrap_or((demande.largeur, demande.hauteur));
         let court = tools::chemin_court(&self.cfg, &chemin);
         let secondes = image.duree.as_secs();
@@ -915,7 +1111,7 @@ impl Agent {
             "Image créée et enregistrée : {chemin} ({largeur} × {hauteur} points, graine {graine}, {secondes} s). La personne la voit dans la conversation.",
             chemin = chemin.display(), largeur = largeur, hauteur = hauteur, graine = demande.graine, secondes = secondes
         );
-        if self.cfg.images {
+        if self.cfg.lit_les_images() {
             texte.push_str(tm!(" Pour la regarder vous-même, lisez ce fichier avec Read."));
         }
         if !image.modele.is_empty() {
@@ -956,6 +1152,33 @@ impl Agent {
         }
     }
 
+    /// Pour le modèle d'un autre programme (LM Studio, Ollama) : lit la vraie taille de sa mémoire et s'il voit les
+    /// images. Si le programme ne dit rien, la taille reste supposée et la personne en est prévenue une fois.
+    fn lire_le_moteur_externe(&mut self, f: &mut dyn Facade) {
+        let Some(programme) = self.cfg.externe.clone() else { return };
+        let (taille, vision) = api::details_externes(&self.cfg.base_url, &self.cfg.model, Duration::from_millis(1200));
+        if let Some(v) = vision {
+            self.cfg.images = v;
+            self.cfg.images_connu = true;
+        }
+        if let Some(n) = self.cfg.externe_contexte {
+            self.cfg.max_context = n;
+        } else if taille > 0 {
+            if self.cfg.max_context != taille {
+                self.cfg.max_context = taille;
+                self.dernier_usage = None;
+            }
+        } else if self.avis_memoire != self.cfg.model {
+            self.avis_memoire = self.cfg.model.clone();
+            f.emettre(Ev::Info(t!(
+                "{programme} ne dit pas la taille de mémoire de ce modèle : Atelier suppose {n} jetons. Si elle est différente, indiquez-la dans vos réglages (« external_max_context »).",
+                programme = programme,
+                n = self.cfg.max_context
+            )));
+        }
+        f.emettre(Ev::Memoire(self.cfg.max_context));
+    }
+
     pub fn contexte_utilise(&self) -> u64 {
         self.dernier_usage.map(|u| u.prompt + u.reponse).unwrap_or(0)
     }
@@ -985,6 +1208,9 @@ impl Agent {
         // Premier essai avec la conversation intacte : le serveur l'a déjà lue, seule la consigne s'ajoute.
         let mut a_resumer = messages.clone();
         let mut raccourci = false;
+        // avec la même liste d'outils que le travail, le serveur reconnaît ce qu'il a déjà lu et ne relit que la consigne
+        let outils = self.outils(0);
+        let mut avec_outils = true;
         let resume = loop {
             let mut envoi = vec![json!({"role": "system", "content": self.systeme})];
             envoi.extend(a_resumer.iter().cloned());
@@ -996,12 +1222,15 @@ impl Agent {
             } else {
                 "low"
             };
-            match api::demander_simple(&self.http, &self.cfg.base_url, &self.cfg.model, envoi, effort, &self.annule, &mut |flux| {
+            let liste = (avec_outils && !outils.is_empty()).then(|| Value::Array(outils.clone()));
+            match api::demander_simple(&self.http, &self.cfg.base_url, &self.cfg.model, envoi, liste.as_ref(), effort, &self.annule, &mut |flux| {
                 if let Flux::Lecture { fait, total } = flux {
                     f.emettre(Ev::Lecture { fait, total });
                 }
             }) {
                 Ok(r) if !r.texte.trim().is_empty() => break r.texte,
+                // le modèle a appelé un outil au lieu d'écrire : la demande repart sans outils
+                Ok(_) if avec_outils => avec_outils = false,
                 Ok(_) => return Err(t!("Le résumé est revenu vide ; la conversation est gardée telle quelle.").to_string()),
                 Err(ErreurApi::Contexte(_)) if !raccourci => {
                     // La demande de résumé ne tient pas : on allège d'abord les longs résultats d'outils.

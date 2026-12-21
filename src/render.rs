@@ -185,8 +185,9 @@ pub fn markdown(texte: &str, larg: usize) -> Vec<Line<'static>> {
             continue;
         }
         let indent = brute.len() - rognee.len();
-        if let Some(titre) = rognee.strip_prefix('#') {
-            let titre = titre.trim_start_matches('#').trim();
+        let dieses = rognee.chars().take_while(|&c| c == '#').count();
+        if (1..=6).contains(&dieses) && rognee[dieses..].starts_with(' ') {
+            let titre = rognee[dieses..].trim();
             lignes.extend(envelopper(&[], &[], en_ligne(titre, gras(ACCENT)), larg));
             continue;
         }

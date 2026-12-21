@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 pub const DEMARRAGE_MAX_S: u64 = 240;
 pub const CREATION_MAX_S: u64 = 1800;
 const IMAGE_OCTETS_MAX: u64 = 64_000_000;
+/// Questions d'affilée sans réponse du serveur d'images avant de le tenir pour arrêté.
+const SANS_REPONSE_MAX: u32 = 8;
 const COTE_DEFAUT: u32 = 1024;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +61,24 @@ pub fn nom_de(description: &str) -> String {
 fn graine_au_hasard() -> u64 {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     ((t ^ (t >> 29)) as u64) % (1 << 48)
+}
+
+/// Écrit l'image sans jamais écraser un fichier : si le nom a été pris pendant la création, le suivant est essayé.
+/// Renvoie le chemin réellement écrit.
+pub fn enregistrer(voulu: &Path, png: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    if let Some(parent) = voulu.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut chemin = voulu.to_path_buf();
+    for _ in 0..50 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&chemin) {
+            Ok(mut f) => return f.write_all(png).map(|_| chemin),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => chemin = chemin_libre(voulu),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "aucun nom libre"))
 }
 
 /// Le premier chemin libre : « nom.png », puis « nom-2.png », « nom-3.png »… Une image existante n'est jamais écrasée.
@@ -119,13 +139,49 @@ pub fn remplir(graphe: &mut Value, d: &Demande) {
             "{{width}}" => *graphe = json!(d.largeur),
             "{{height}}" => *graphe = json!(d.hauteur),
             "{{seed}}" => *graphe = json!(d.graine),
-            _ if s.contains("{{prompt}}") => *s = s.replace("{{prompt}}", &d.description),
+            // une marque au milieu d'un texte plus long est remplacée sur place
+            _ if s.contains("{{") => {
+                *s = s
+                    .replace("{{prompt}}", &d.description)
+                    .replace("{{width}}", &d.largeur.to_string())
+                    .replace("{{height}}", &d.hauteur.to_string())
+                    .replace("{{seed}}", &d.graine.to_string())
+            }
             _ => {}
         },
         Value::Array(a) => a.iter_mut().for_each(|v| remplir(v, d)),
         Value::Object(o) => o.values_mut().for_each(|v| remplir(v, d)),
         _ => {}
     }
+}
+
+/// Le graphe de la personne (réglage « image_workflow »), relu et contrôlé : None si elle n'en a pas donné.
+fn lire_graphe(cfg: &Config) -> Result<Option<Value>, String> {
+    let Some(fichier) = &cfg.image_graphe else { return Ok(None) };
+    let texte = std::fs::read_to_string(fichier).map_err(|e| tm!("Le graphe d'images est illisible ({fichier}) : {e}", fichier = fichier.display(), e = e))?;
+    let g: Value = serde_json::from_str(texte.trim_start_matches('\u{feff}'))
+        .map_err(|e| tm!("Le graphe d'images n'est pas du JSON valable ({fichier}) : {e}", fichier = fichier.display(), e = e))?;
+    if g.get("nodes").is_some() {
+        return Err(tm!("Le graphe d'images est au format de l'écran de ComfyUI : la personne doit l'exporter au format « API » (menu Export (API)).").to_string());
+    }
+    if !texte.contains("{{prompt}}") {
+        return Err(tm!(
+            "Le graphe d'images ({fichier}) ne contient pas la marque {{prompt}} : la description n'irait nulle part. La personne doit l'écrire à la place du texte de la consigne.",
+            fichier = fichier.display()
+        ));
+    }
+    Ok(Some(g))
+}
+
+/// Ce qui peut se voir avant de toucher à la carte graphique : un graphe lisible, et un serveur présent ou une
+/// commande pour le lancer.
+pub fn verifier(cfg: &Config) -> Result<(), String> {
+    lire_graphe(cfg)?;
+    let url = cfg.adresse_images();
+    if cfg.image_cmd.is_none() && !repond(&url) {
+        return Err(tm!("Le moteur d'images ne répond pas à {url}. La personne doit lancer ComfyUI, ou indiquer la commande qui le lance (réglage « image_engine_command »).", url = url));
+    }
+    Ok(())
 }
 
 fn http(delai: Duration) -> ureq::Agent {
@@ -178,27 +234,29 @@ fn raison(v: &Value) -> String {
     if texte.trim().is_empty() { tools::tronquer_milieu(&v.to_string(), 600) } else { tools::tronquer_milieu(&texte, 1200) }
 }
 
-/// La première image que la génération a rendue : (nom, sous-dossier, genre).
+/// L'image que la génération a rendue : (nom, sous-dossier, genre). Une image enregistrée (« output ») passe avant
+/// un simple aperçu (« temp »).
 fn image_rendue(entree: &Value) -> Option<(String, String, String)> {
-    entree["outputs"].as_object()?.values().find_map(|sortie| {
-        let i = sortie["images"].as_array()?.first()?;
-        Some((i["filename"].as_str()?.to_string(), i["subfolder"].as_str().unwrap_or("").to_string(), i["type"].as_str().unwrap_or("output").to_string()))
-    })
+    let toutes: Vec<(String, String, String)> = entree["outputs"]
+        .as_object()?
+        .values()
+        .filter_map(|sortie| {
+            let i = sortie["images"].as_array()?.first()?;
+            Some((i["filename"].as_str()?.to_string(), i["subfolder"].as_str().unwrap_or("").to_string(), i["type"].as_str().unwrap_or("output").to_string()))
+        })
+        .collect();
+    toutes.iter().find(|i| i.2 == "output").or(toutes.first()).cloned()
 }
 
 fn poster(url: &str, chemin: &str, corps: &Value, delai: Duration) -> Result<ureq::Response, ureq::Error> {
     http(delai).post(&format!("{url}{chemin}")).set("Content-Type", "application/json").send_string(&corps.to_string())
 }
 
-/// Envoie le graphe, attend l'image et la rapporte. Le serveur doit déjà répondre.
-fn produire(cfg: &Config, url: &str, d: &Demande, annule: &Arc<AtomicBool>, dire: &mut dyn FnMut(String)) -> Result<(Vec<u8>, String), String> {
-    let (graphe, modele) = match &cfg.image_graphe {
-        Some(fichier) => {
-            let texte = std::fs::read_to_string(fichier).map_err(|e| tm!("Le graphe d'images est illisible ({fichier}) : {e}", fichier = fichier.display(), e = e))?;
-            let mut g: Value = serde_json::from_str(&texte).map_err(|e| tm!("Le graphe d'images n'est pas du JSON valable ({fichier}) : {e}", fichier = fichier.display(), e = e))?;
-            if g.get("nodes").is_some() {
-                return Err(tm!("Le graphe d'images est au format de l'écran de ComfyUI : la personne doit l'exporter au format « API » (menu Export (API)).").to_string());
-            }
+/// Envoie le graphe, attend l'image et la rapporte. Le serveur doit déjà répondre. `lance` : le serveur, si c'est
+/// Atelier qui l'a lancé, pour voir tout de suite s'il s'arrête en chemin.
+fn produire(cfg: &Config, url: &str, d: &Demande, annule: &Arc<AtomicBool>, mut lance: Option<&mut Moteur>, dire: &mut dyn FnMut(String)) -> Result<(Vec<u8>, String), String> {
+    let (graphe, modele) = match lire_graphe(cfg)? {
+        Some(mut g) => {
             remplir(&mut g, d);
             (g, String::new())
         }
@@ -222,6 +280,7 @@ fn produire(cfg: &Config, url: &str, d: &Demande, annule: &Arc<AtomicBool>, dire
     let Some(id) = id else { return Err(tm!("Le moteur d'images n'a pas donné de numéro de travail.").to_string()) };
     let debut = Instant::now();
     let lecteur = http(Duration::from_secs(20));
+    let mut sans_reponse = 0u32;
     let rendue = loop {
         if annule.load(Ordering::Relaxed) {
             let _ = poster(url, "/interrupt", &json!({"prompt_id": id}), Duration::from_secs(5));
@@ -230,9 +289,21 @@ fn produire(cfg: &Config, url: &str, d: &Demande, annule: &Arc<AtomicBool>, dire
         }
         if debut.elapsed() > Duration::from_secs(CREATION_MAX_S) {
             let _ = poster(url, "/interrupt", &json!({"prompt_id": id}), Duration::from_secs(5));
+            // sans cela, un travail encore en file partirait plus tard et reprendrait la carte graphique
+            let _ = poster(url, "/queue", &json!({"delete": [id]}), Duration::from_secs(5));
             return Err(tm!("L'image n'est pas prête après {minutes} minutes : création abandonnée.", minutes = CREATION_MAX_S / 60));
         }
-        if let Some(entree) = lecteur.get(&format!("{url}/history/{id}")).call().ok().and_then(json_de).and_then(|v| v.get(&id).cloned()) {
+        if let Some(m) = lance.as_deref_mut() {
+            if let Some(code) = m.termine() {
+                return Err(tm!("Le moteur d'images s'est arrêté pendant la création (code {code}).\n{fin}", code = code, fin = m.fin_du_journal(8)));
+            }
+        }
+        let reponse = lecteur.get(&format!("{url}/history/{id}")).call();
+        sans_reponse = if reponse.is_ok() { 0 } else { sans_reponse + 1 };
+        if sans_reponse >= SANS_REPONSE_MAX {
+            return Err(tm!("Le moteur d'images ne répond plus : il s'est sans doute arrêté (manque de mémoire ?). Aucune image n'a été créée.").to_string());
+        }
+        if let Some(entree) = reponse.ok().and_then(json_de).and_then(|v| v.get(&id).cloned()) {
             if entree["status"]["status_str"].as_str() == Some("error") {
                 return Err(tm!("Le moteur d'images a échoué :\n{raison}", raison = raison(&entree)));
             }
@@ -295,8 +366,8 @@ fn demarrer(cfg: &Config, url: &str, annule: &Arc<AtomicBool>, dire: &mut dyn Fn
 pub fn creer(cfg: &Config, d: &Demande, annule: &Arc<AtomicBool>, dire: &mut dyn FnMut(String)) -> Result<Image, String> {
     let url = cfg.adresse_images();
     let debut = Instant::now();
-    let lance = if repond(&url) { None } else { Some(demarrer(cfg, &url, annule, dire)?) };
-    let resultat = produire(cfg, &url, d, annule, dire);
+    let mut lance = if repond(&url) { None } else { Some(demarrer(cfg, &url, annule, dire)?) };
+    let resultat = produire(cfg, &url, d, annule, lance.as_mut(), dire);
     match lance {
         Some(mut m) => m.arreter(),
         None => {

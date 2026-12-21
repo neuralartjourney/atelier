@@ -57,7 +57,8 @@ pub fn texte_de(contenu: &Value) -> String {
 
 impl Session {
     pub fn nouvelle(dossier_travail: &Path) -> Session {
-        let id = horodatage();
+        // le numéro du programme distingue deux fenêtres ouvertes dans la même seconde
+        let id = format!("{}-{}", horodatage(), std::process::id());
         Session {
             fichier: dossier_sessions(dossier_travail).join(format!("{id}.jsonl")),
             id,
