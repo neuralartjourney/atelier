@@ -494,7 +494,8 @@ impl Config {
         if let Some(args) = v.get("args").and_then(Value::as_array) {
             let mut it = args.iter();
             while let Some(a) = it.next() {
-                if a.as_str() == Some("--max-context") {
+                // « --ctx » : le nom de la même option pour le moteur de NemoChonk
+                if matches!(a.as_str(), Some("--max-context" | "--ctx")) {
                     if let Some(n) = it.next().and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok()) {
                         self.max_context = n;
                     }
