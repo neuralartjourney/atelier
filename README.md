@@ -274,7 +274,9 @@ and more briefly Strata 0.2.32 with Swift Qwen4, Strata 0.2.36.1 with NemoChonk 
   "⚡ Now" (Ctrl+Enter), which cuts the current thinking and resumes with your message, keeping the work done.
 - Updating: the "Update" button, top left of the window, looks for the latest version published on GitHub; a second
   click downloads it, checks its SHA-256 checksum and replaces the program. The previous version stays next to it
-  (`atelier.exe.ancien`). Nothing is asked from the network without that click.
+  (`atelier.exe.ancien`). When it opens, Atelier looks once on GitHub for a newer version: the button then blinks;
+  nothing is downloaded without your click. To stop it from looking on its own, put `"update_check": false` in
+  `settings.json`.
 - Pasting: Ctrl+V of a screenshot (or of files copied in Explorer) attaches it to the message, like dropping a file;
   pasted pictures are kept in `%USERPROFILE%\.atelier\collages\`.
 - Limits: a command has 2 minutes by default and 10 at most; the model receives at most 30000 characters of a

@@ -291,7 +291,9 @@ défauts sont les bienvenus.
   reprend avec votre message, sans perdre le travail fait.
 - Mise à jour : le bouton « Mise à jour », en haut à gauche de la fenêtre, cherche la dernière version publiée sur
   GitHub ; un second clic la télécharge, vérifie son empreinte SHA-256 et remplace le programme. L'ancienne version
-  reste à côté (`atelier.exe.ancien`). Rien n'est demandé au réseau sans ce clic.
+  reste à côté (`atelier.exe.ancien`). À l'ouverture, Atelier regarde une fois sur GitHub s'il existe une version plus
+  récente : le bouton clignote alors ; rien n'est téléchargé sans votre clic. Pour qu'il ne regarde pas tout seul,
+  mettez `"update_check": false` dans `settings.json`.
 - Coller : Ctrl+V d'une capture d'écran (ou de fichiers copiés dans l'Explorateur) la joint au message, comme un
   fichier déposé ; les images collées sont gardées dans `%USERPROFILE%\.atelier\collages\`.
 - Limites : une commande a 2 minutes par défaut et 10 au plus ; le modèle reçoit au plus 30000 caractères de la

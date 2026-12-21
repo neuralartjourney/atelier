@@ -126,6 +126,8 @@ pub struct Config {
     /// images (« external_vision »), quand la personne les donne elle-même.
     pub externe_contexte: Option<u64>,
     pub externe_vision: Option<bool>,
+    /// Chercher à l'ouverture s'il existe une version plus récente d'Atelier (« update_check », vrai par défaut).
+    pub verifier_maj: bool,
     /// Langue de l'interface demandée dans les réglages (« language »), s'il y en a une.
     pub langue: Option<String>,
     /// La dictée : le programme whisper.cpp (« voice_exe », whisper-cli.exe), son modèle (« voice_model », un .bin)
@@ -428,6 +430,7 @@ impl Config {
             images_connu: false,
             externe_contexte: None,
             externe_vision: None,
+            verifier_maj: true,
             voix_exe: None,
             voix_modele: None,
             voix_langue: None,
@@ -697,6 +700,9 @@ impl Config {
         }
         if let Some(b) = v.get("external_vision").and_then(Value::as_bool) {
             self.externe_vision = Some(b);
+        }
+        if let Some(b) = v.get("update_check").and_then(Value::as_bool) {
+            self.verifier_maj = b;
         }
         if let Some(e) = v.get("external_engine").filter(|e| e.is_object()) {
             let texte = |cle: &str| e.get(cle).and_then(Value::as_str).unwrap_or("").trim().to_string();

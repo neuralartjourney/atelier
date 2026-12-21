@@ -79,6 +79,8 @@ pub struct Fenetre {
     hauteurs: std::cell::RefCell<Vec<(u64, f32)>>,
     /// Où en est la mise à jour demandée par le bouton.
     maj: Arc<Mutex<crate::maj::Etat>>,
+    /// La recherche d'une version plus récente, faite une fois à l'ouverture.
+    maj_cherchee: bool,
     /// Les modèles à télécharger, et l'installation en cours.
     catalogue: Arc<Mutex<crate::catalogue::Suivi>>,
     /// Les listes de gauche, relues sur le disque par un fil à part (avec le dossier qu'elles concernent).
@@ -657,6 +659,7 @@ impl Fenetre {
             avant_dictee: String::new(),
             hauteurs: Default::default(),
             maj: Default::default(),
+            maj_cherchee: false,
             catalogue: Default::default(),
             listes_recues: Default::default(),
             lecture_en_cours: Default::default(),
@@ -789,7 +792,12 @@ impl Fenetre {
                 Etat::Repos => (t!("⟳  Mise à jour").to_string(), GRIS, true),
                 Etat::Recherche => (t!("Recherche d'une mise à jour…").to_string(), GRIS, false),
                 Etat::AJour => (t!("✓  Atelier est à jour").to_string(), GRIS, true),
-                Etat::Disponible(v) => (t!("⬇  Installer la version {v}", v = v), ACCENT, true),
+                Etat::Disponible(v) => {
+                    // une version plus récente attend : le bouton clignote
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                    let allume = (ui.input(|i| i.time) * 1.6) as i64 % 2 == 0;
+                    (t!("⬇  Installer la version {v}", v = v), if allume { ACCENT } else { SOMBRE }, true)
+                }
                 Etat::Telechargement(v) => (t!("Téléchargement de la {v}…", v = v), GRIS, false),
                 Etat::Installee(v) => (t!("✓  Version {v} installée", v = v), ACCENT, false),
                 Etat::Erreur(_) => (t!("✗  Mise à jour : réessayer").to_string(), ROUGE, true),
@@ -1717,6 +1725,23 @@ impl eframe::App for Fenetre {
             self.listes_lues = self.listes_lues.filter(|_| self.app.occupe);
         }
         self.app.surveiller_moteur();
+        // à l'ouverture, une fois : existe-t-il une version plus récente ? Sans bruit si GitHub ne répond pas.
+        if !self.maj_cherchee {
+            self.maj_cherchee = true;
+            if self.app.cfg.verifier_maj {
+                let (etat, ctx) = (self.maj.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    if let Ok(Some(v)) = crate::maj::chercher() {
+                        let mut e = etat.lock().unwrap();
+                        if *e == crate::maj::Etat::Repos {
+                            *e = crate::maj::Etat::Disponible(v);
+                            drop(e);
+                            ctx.request_repaint();
+                        }
+                    }
+                });
+            }
+        }
         // un texte que l'appli rend à la personne (« revenir ici », ou un message qui n'a pas pu partir)
         if !self.app.saisie.car.is_empty() {
             let rendu = self.app.saisie.texte();

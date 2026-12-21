@@ -184,6 +184,9 @@ fn reglages(o: &Options) -> Result<Config, String> {
     if o.sans_moteur || o.demo {
         c.moteur_auto = false;
     }
+    if o.demo {
+        c.verifier_maj = false;
+    }
     // L'écran ne se pilote que depuis la fenêtre : c'est là qu'Atelier sait reconnaître et protéger sa propre fenêtre.
     let sans_fenetre = o.imprimer || o.terminal || o.image.is_some() || (!std::io::stdout().is_terminal() && !o.demande.join(" ").trim().is_empty());
     c.ecran = (c.ecran || o.ecran) && !sans_fenetre;
