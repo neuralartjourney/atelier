@@ -673,5 +673,11 @@
  "Une installation est déjà en cours.": "An installation is already running.",
  "Lecture de la liste…": "Reading the list…",
  "Tous les modèles proposés sont installés.": "All the suggested models are installed.",
- "Voir les modèles à télécharger": "See the models to download"
+ "Voir les modèles à télécharger": "See the models to download",
+ "Dossier des modèles": "Models folder",
+ "Ce dossier est celui des réglages de Strata, qui en déplace les modèles : choisissez-en un autre.": "This folder is the one of Strata's settings, and Strata moves models out of it: choose another one.",
+ "Rangés dans {dossier}": "Stored in {dossier}",
+ "Où ranger les prochains modèles téléchargés. Ceux qui sont déjà installés ne bougent pas.": "Where to store the next downloaded models. Those already installed do not move.",
+ "Dossier de Strata": "Strata's folder",
+ "Revenir au dossier où Strata garde ses modèles.": "Go back to the folder where Strata keeps its models."
 }

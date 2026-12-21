@@ -57,6 +57,8 @@ enum Action {
     /// Télécharger et installer ce modèle de la liste.
     InstallerModele(String),
     ArreterInstallation,
+    /// Où ranger les modèles téléchargés : vrai pour choisir, faux pour revenir au dossier de Strata.
+    DossierModeles(bool),
 }
 
 pub struct Fenetre {
@@ -1474,12 +1476,26 @@ impl Fenetre {
                             ui.label(petit(t!("À télécharger"), SOMBRE));
                             let strata = crate::config::dossier_strata(&self.app.cfg);
                             let s = self.catalogue.lock().unwrap();
+                            if let Some(d) = strata.as_deref().map(crate::catalogue::dossier_des_modeles) {
+                                ui.add(egui::Label::new(petit(t!("Rangés dans {dossier}", dossier = d.display()), SOMBRE)).wrap());
+                                ui.horizontal(|ui| {
+                                    let aide = t!("Où ranger les prochains modèles téléchargés. Ceux qui sont déjà installés ne bougent pas.");
+                                    if ui.add_enabled(s.travail.is_none(), egui::Button::new(t!("Changer de dossier…"))).on_hover_text(aide).clicked() {
+                                        actions.push(Action::DossierModeles(true));
+                                    }
+                                    if crate::config::dossier_telechargement().is_some()
+                                        && ui.add_enabled(s.travail.is_none(), egui::Button::new(t!("Dossier de Strata"))).on_hover_text(t!("Revenir au dossier où Strata garde ses modèles.")).clicked()
+                                    {
+                                        actions.push(Action::DossierModeles(false));
+                                    }
+                                });
+                            }
                             for m in s.modeles.iter().filter(|m| !crate::catalogue::deja_installe(m, strata.as_deref())) {
                                 let titre = t!("⬇  {nom} · {taille} Go", nom = m.nom, taille = (m.octets() as f64 / 1_073_741_824.0).round());
                                 match crate::catalogue::empechement(m, strata.as_deref(), &s.machine) {
                                     Some(raison) => {
                                         ui.add_enabled(false, egui::SelectableLabel::new(false, titre)).on_disabled_hover_text(&raison);
-                                        ui.label(petit(&raison, SOMBRE));
+                                        ui.add(egui::Label::new(petit(&raison, SOMBRE)).wrap());
                                     }
                                     None => {
                                         let rep = ui.add_enabled(s.travail.is_none(), egui::SelectableLabel::new(false, titre));
@@ -1627,7 +1643,29 @@ impl Fenetre {
             Action::InstallerModele(id) => {
                 if let Some(strata) = crate::config::dossier_strata(&self.app.cfg) {
                     let ctx = ctx.clone();
-                    crate::catalogue::lancer(self.catalogue.clone(), &id, strata, move || ctx.request_repaint());
+                    let port = crate::config::port_des_modeles(&self.app.cfg);
+                    crate::catalogue::lancer(self.catalogue.clone(), &id, strata, port, move || ctx.request_repaint());
+                }
+            }
+            Action::DossierModeles(choisir) => {
+                let Some(strata) = crate::config::dossier_strata(&self.app.cfg) else { return };
+                if choisir {
+                    let actuel = crate::catalogue::dossier_des_modeles(&strata);
+                    let depart = actuel.ancestors().find(|d| d.is_dir()).unwrap_or(&strata).to_path_buf();
+                    let Some(d) = rfd::FileDialog::new().set_title(t!("Dossier des modèles")).set_directory(depart).pick_folder() else { return };
+                    if !crate::catalogue::dossier_convient(&d, &strata) {
+                        let mut s = self.catalogue.lock().unwrap();
+                        s.erreur = true;
+                        s.ligne = t!("Ce dossier est celui des réglages de Strata, qui en déplace les modèles : choisissez-en un autre.").to_string();
+                        return;
+                    }
+                    crate::config::retenir_dossier_telechargement(Some(&d));
+                } else {
+                    crate::config::retenir_dossier_telechargement(None);
+                }
+                // la place libre se mesure sur le nouveau disque
+                if self.catalogue.lock().unwrap().lue {
+                    self.appliquer(ctx, Action::Catalogue);
                 }
             }
             Action::ArreterInstallation => {

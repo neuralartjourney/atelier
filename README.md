@@ -24,7 +24,8 @@ anything that writes a file, runs a command or goes on the web asks for your app
   (the download resumes after a cut), checks the checksum of every file, then has Strata prepare it: it then shows
   up among the installed models. A model too large for the graphics card, the memory or the disk, or one that needs
   a newer Strata, is greyed out with the reason. Strata must already be installed; nothing is asked from the
-  network without that click.
+  network without that click. Models go to the folder where Strata keeps its own; "Change folder…", in the same
+  place, picks another one for the next downloads (setting `models_dir`).
   A right-click on a conversation in the list (or `/supprimer`) moves it to Atelier's bin (`.atelier\corbeille`),
   from where it can be put back.
 - **In your language.** The interface follows the language of Windows: English, French, Spanish, Portuguese,

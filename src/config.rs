@@ -219,7 +219,7 @@ pub fn retenir_modele(strata_config: &Path) {
     }
 }
 
-fn est_reglage_strata(p: &Path) -> bool {
+pub fn est_reglage_strata(p: &Path) -> bool {
     let nom = p.file_name().map(|f| f.to_string_lossy().to_lowercase()).unwrap_or_default();
     nom.starts_with("strata-") && nom.ends_with(".json")
 }
@@ -241,16 +241,21 @@ pub fn dossier_modeles() -> PathBuf {
     dossier_appli().join("modeles")
 }
 
+/// Le port sur lequel les modèles sont servis : celui du réglage de Strata en service.
+pub fn port_des_modeles(cfg: &Config) -> u64 {
+    // branché sur LM Studio ou Ollama : l'adresse en service est la leur ; on garde le port du réglage de Strata
+    if cfg.externe.is_some() {
+        lire_json(&cfg.strata_config).and_then(|v| v.get("port").and_then(Value::as_u64)).unwrap_or(PORT_DEFAUT)
+    } else {
+        cfg.base_url.rsplit(':').next().and_then(|p| p.trim_end_matches('/').parse::<u64>().ok()).unwrap_or(PORT_DEFAUT)
+    }
+}
+
 /// Les modèles qu'Atelier sait lancer : les réglages de Strata (« strata-*.json ») rangés à côté de celui en service,
 /// et les fichiers du dossier `modeles` d'Atelier ; tous sur le même port (le guetteur du serveur écoute ce port).
 /// Liste de (réglage, nom affiché), triée par nom.
 pub fn modeles_disponibles(cfg: &Config) -> Vec<(PathBuf, String)> {
-    // branché sur LM Studio ou Ollama : l'adresse en service est la leur ; on garde le port du réglage de Strata
-    let port = if cfg.externe.is_some() {
-        lire_json(&cfg.strata_config).and_then(|v| v.get("port").and_then(Value::as_u64)).unwrap_or(PORT_DEFAUT)
-    } else {
-        cfg.base_url.rsplit(':').next().and_then(|p| p.trim_end_matches('/').parse::<u64>().ok()).unwrap_or(PORT_DEFAUT)
-    };
+    let port = port_des_modeles(cfg);
     let mut fichiers: Vec<PathBuf> = Vec::new();
     if let Some(dossier) = dossier_strata(cfg) {
         if let Ok(lecture) = std::fs::read_dir(dossier) {
@@ -314,6 +319,26 @@ pub fn retenir_moteur_externe(choix: Option<(&str, &str, &str)>) {
         }
         None => {
             o.remove("external_engine");
+        }
+    });
+}
+
+/// Le dossier choisi pour ranger les modèles téléchargés (« models_dir ») ; lu dans les réglages de la personne seulement,
+/// jamais dans ceux d'un projet.
+pub fn dossier_telechargement() -> Option<PathBuf> {
+    lire_json(&dossier_appli().join("settings.json"))
+        .and_then(|v| v.get("models_dir").and_then(Value::as_str).map(PathBuf::from))
+        .filter(|d| d.is_absolute())
+}
+
+/// Retient (ou oublie, avec None) le dossier des modèles téléchargés.
+pub fn retenir_dossier_telechargement(choix: Option<&Path>) {
+    modifier_reglages(|o| match choix {
+        Some(d) => {
+            o.insert("models_dir".to_string(), Value::String(d.to_string_lossy().to_string()));
+        }
+        None => {
+            o.remove("models_dir");
         }
     });
 }

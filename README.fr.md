@@ -26,7 +26,8 @@ d'abord votre accord.
   auteur (le téléchargement reprend après une coupure), vérifie l'empreinte de chaque fichier, puis le fait préparer
   par Strata : il apparaît ensuite parmi les modèles installés. Un modèle trop gros pour la carte graphique, la
   mémoire vive ou le disque, ou qui demande un Strata plus récent, est grisé avec la raison. Il faut Strata déjà
-  installé ; rien n'est demandé au réseau sans ce clic.
+  installé ; rien n'est demandé au réseau sans ce clic. Les modèles vont dans le dossier où Strata garde les siens ;
+  « Changer de dossier… », au même endroit, en choisit un autre pour les prochains (réglage `models_dir`).
   Un clic droit sur une conversation de la liste (ou `/supprimer`) la met à la corbeille d'Atelier
   (`.atelier\corbeille`), d'où on peut la remettre.
 - **Dans votre langue.** L'interface suit la langue de Windows : français, anglais, espagnol, portugais, italien,

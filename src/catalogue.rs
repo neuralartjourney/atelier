@@ -166,9 +166,11 @@ fn sans_fenetre(c: &mut Command) {
     let _ = c;
 }
 
-/// Mesure la machine : la plus grosse carte graphique, la mémoire vive, la place libre du disque de `dossier`.
+/// Mesure la machine : la plus grosse carte graphique, la mémoire vive, la place libre du disque où iront les modèles (`dossier` : les réglages de Strata).
 pub fn mesurer(dossier: Option<&Path>) -> Machine {
-    let lieu = dossier.map(|d| d.to_string_lossy().replace('\'', "''")).unwrap_or_default();
+    let donnees = dossier.map(dossier_des_modeles);
+    let existant = donnees.as_deref().and_then(|d| d.ancestors().find(|a| a.is_dir()));
+    let lieu = existant.map(|d| d.to_string_lossy().replace('\'', "''")).unwrap_or_default();
     let script = format!(
         "$v=(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{{4d36e968-e325-11ce-bfc1-08002be10318}}\\0*' -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue | ForEach-Object {{ $_.'HardwareInformation.qwMemorySize' }} | Measure-Object -Maximum).Maximum; \
          $r=(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory; \
@@ -182,10 +184,95 @@ pub fn mesurer(dossier: Option<&Path>) -> Machine {
     Machine { vram: n.next().unwrap_or(0), ram: n.next().unwrap_or(0), libre: n.next().unwrap_or(0) }
 }
 
-/// Le dossier de Strata où se lance son installation, et son programme Python.
-fn installation_strata(strata: &Path) -> Option<(PathBuf, PathBuf)> {
-    let (dossier, hote, _) = crate::config::dossier_du_moteur(strata)?;
-    dossier.join("setup.py").is_file().then_some((dossier, hote))
+/// Le dossier de Strata où se lance son installation, et son programme Python. `strata` est le dossier des réglages.
+/// Installé par son installeur officiel ou son application, Strata range ses réglages à part de son programme
+/// (…\Strata\install d'un côté, …\Strata\terminal\current de l'autre) : chaque réglage dit où est le programme (`cwd`).
+/// S'il y en a plusieurs, celui qui contient `exige` (le fichier dont le modèle a besoin) passe d'abord.
+fn installation_strata(strata: &Path, exige: &str) -> Option<(PathBuf, PathBuf)> {
+    let mut lieux = vec![strata.to_path_buf()];
+    if let Ok(lecture) = std::fs::read_dir(strata) {
+        let mut reglages: Vec<PathBuf> = lecture.filter_map(Result::ok).map(|e| e.path()).filter(|p| crate::config::est_reglage_strata(p)).collect();
+        reglages.sort();
+        for r in reglages {
+            let v: Option<Value> = std::fs::read_to_string(&r).ok().and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok());
+            if let Some(d) = v.as_ref().and_then(|v| v.get("cwd")).and_then(Value::as_str).map(PathBuf::from) {
+                if d.is_absolute() && !lieux.contains(&d) {
+                    lieux.push(d);
+                }
+            }
+        }
+    }
+    // …\Strata\install : le programme de Strata Terminal est dans le dossier voisin
+    if let Some(p) = strata.parent() {
+        lieux.push(p.join("terminal").join("current"));
+    }
+    let trouves: Vec<(PathBuf, PathBuf)> = lieux
+        .iter()
+        .filter_map(|d| crate::config::dossier_du_moteur(d))
+        .filter(|(d, _, _)| d.join("setup.py").is_file())
+        .map(|(d, hote, _)| (d, hote))
+        .collect();
+    trouves.iter().find(|(d, _)| exige.is_empty() || d.join(exige).exists()).or(trouves.first()).cloned()
+}
+
+/// Le dossier où Strata garde ses modèles, d'après les mêmes règles que lui : le dernier choisi dans le terminal ou dans
+/// l'application, sinon « Documents\\Strata » s'il contient des modèles, sinon « Strata-data » à côté de l'installation.
+/// Jamais `<réglages>\\models` : Strata le vide de lui-même vers ce dossier-ci pendant une installation.
+fn dossier_donnees(strata: &Path) -> PathBuf {
+    let var = |nom: &str| std::env::var_os(nom).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let a_lui = var("STRATA_SETTINGS_FILE").or_else(|| var("APPDATA").map(|d| d.join("Strata").join("settings.json")));
+    let application = strata.parent().map(|p| p.join("app-settings.json"));
+    let mut choix: Vec<(f64, PathBuf)> = [a_lui, application]
+        .into_iter()
+        .flatten()
+        .filter_map(|f| {
+            let v: Value = serde_json::from_str(std::fs::read_to_string(&f).ok()?.trim_start_matches('\u{feff}')).ok()?;
+            let dossier = v.get("data_dir").and_then(Value::as_str).map(PathBuf::from).filter(|d| d.is_dir())?;
+            Some((v.get("data_dir_at").and_then(Value::as_f64).unwrap_or(0.0), dossier))
+        })
+        .collect();
+    choix.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if let Some((_, d)) = choix.into_iter().next() {
+        return d;
+    }
+    if let Some(d) = var("USERPROFILE").map(|d| d.join("Documents").join("Strata")).filter(|d| d.join("models").is_dir() || d.join("packs").is_dir()) {
+        return d;
+    }
+    // les sources de Strata : le dossier que l'on voit est celui qui contient « terminal » et « engine »
+    let vu = strata.parent().filter(|p| p.join("engine").is_dir() && strata.join("setup.py").is_file()).unwrap_or(strata);
+    vu.parent().unwrap_or(vu).join("Strata-data")
+}
+
+/// Le dossier où vont les modèles téléchargés : celui choisi dans Atelier, sinon celui de Strata.
+pub fn dossier_des_modeles(strata: &Path) -> PathBuf {
+    crate::config::dossier_telechargement().unwrap_or_else(|| dossier_donnees(strata).join("models"))
+}
+
+fn lieu_du_modele(m: &Modele, strata: &Path) -> PathBuf {
+    dossier_des_modeles(strata).join(&m.dossier)
+}
+
+/// Un dossier de l'installation de Strata ne convient pas : Strata en déplace lui-même les modèles.
+pub fn dossier_convient(choix: &Path, strata: &Path) -> bool {
+    let cle = |p: &Path| crate::tools::cle(p).trim_end_matches('\\').to_string();
+    let (c, s) = (cle(choix), cle(strata));
+    c != s && !c.starts_with(&format!("{s}\\"))
+}
+
+/// Les options d'installation du modèle, avec son dossier et le port des autres modèles : la liste publiée en donne un,
+/// mais Strata a pu être installé sur un autre (8080 par défaut), et le modèle resterait alors invisible.
+fn options(m: &Modele, lieu: &str, port: u64) -> Vec<String> {
+    let mut o: Vec<String> = m.installation.iter().map(|a| a.replace("{dossier}", lieu)).collect();
+    if let Some(i) = o.iter().position(|a| a == "--port").filter(|i| i + 1 < o.len()) {
+        o[i + 1] = port.to_string();
+    }
+    o
+}
+
+/// Vrai si Strata est installé par son installeur officiel ou son application : son installation écrit alors dans le
+/// dossier des réglages, sans toucher au programme.
+fn strata_officiel(strata: &Path, dossier: &Path, hote: &Path) -> bool {
+    hote == dossier.join("python").join("python.exe") || dossier != strata
 }
 
 /// Vrai si le réglage de ce modèle est déjà parmi ceux de Strata.
@@ -203,7 +290,7 @@ pub fn empechement(m: &Modele, strata: Option<&Path>, machine: &Machine) -> Opti
     let Some(strata) = strata else {
         return Some(t!("Strata n'a pas été trouvé sur cet ordinateur : installez-le d'abord.").to_string());
     };
-    let Some((dossier, _)) = installation_strata(strata) else {
+    let Some((dossier, _)) = installation_strata(strata, &m.exige) else {
         return Some(t!("Cette installation de Strata ne permet pas d'ajouter un modèle depuis Atelier : ajoutez-le depuis Strata.").to_string());
     };
     if !m.exige.is_empty() && !dossier.join(&m.exige).exists() {
@@ -216,7 +303,7 @@ pub fn empechement(m: &Modele, strata: Option<&Path>, machine: &Machine) -> Opti
     if machine.ram > 0 && m.ram_go > 0 && (machine.ram as f64) < m.ram_go as f64 * GO - 2.0 * GO {
         return Some(t!("Il faut {besoin} Go de mémoire vive ; cet ordinateur en a {ici}.", besoin = m.ram_go, ici = en_go(machine.ram)));
     }
-    let reste = reste_a_prendre(m, &strata.join("models").join(&m.dossier));
+    let reste = reste_a_prendre(m, &lieu_du_modele(m, strata));
     if machine.libre > 0 && machine.libre < reste + MARGE {
         return Some(t!("Il faut {besoin} Go libres sur le disque de Strata ; il en reste {ici}.", besoin = en_go(reste + MARGE), ici = en_go(machine.libre)));
     }
@@ -359,18 +446,32 @@ fn prendre(agent: &ureq::Agent, f: &Fichier, en_cours: &Path, arret: &AtomicBool
 }
 
 /// Fait préparer le modèle par Strata. `dire` reçoit la dernière ligne écrite par son installation.
-fn preparer(m: &Modele, strata: &Path, lieu: &Path, arret: &AtomicBool, dire: &mut dyn FnMut(String)) -> Result<(), String> {
-    let (dossier, hote) = installation_strata(strata).ok_or_else(|| t!("Strata n'a pas été trouvé sur cet ordinateur : installez-le d'abord.").to_string())?;
+fn preparer(m: &Modele, strata: &Path, port: u64, lieu: &Path, arret: &AtomicBool, dire: &mut dyn FnMut(String)) -> Result<(), String> {
+    let (dossier, hote) = installation_strata(strata, &m.exige).ok_or_else(|| t!("Strata n'a pas été trouvé sur cet ordinateur : installez-le d'abord.").to_string())?;
     let ici = lieu.to_string_lossy().to_string();
     let mut c = Command::new(&hote);
     c.arg(dossier.join("setup.py"))
-        .args(m.installation.iter().map(|a| a.replace("{dossier}", &ici)))
+        .args(options(m, &ici, port))
+        .arg("--data-dir")
+        .arg(dossier_donnees(strata))
         .current_dir(&dossier)
         .env("PYTHONUTF8", "1")
         .env("PYTHONUNBUFFERED", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    let officiel = strata_officiel(strata, &dossier, &hote);
+    if officiel {
+        // les mêmes réglages que « strata launch » : rien n'est compilé, le moteur du modèle est pris par Strata
+        c.env("STRATA_CONTROL_INSTALL", "1")
+            .env("STRATA_INSTALL_DIR", strata)
+            .env("STRATA_NEED_ENGINE", "1")
+            .env("PYTHONNOUSERSITE", "1")
+            .env("PYTHONPATH", &dossier)
+            .env_remove("PYTHONHOME")
+            .env_remove("VIRTUAL_ENV")
+            .env_remove("STRATA_NO_ACQUIRE");
+    }
     sans_fenetre(&mut c);
     let mut enfant = c.spawn().map_err(|e| t!("L'installation de Strata n'a pas pu être lancée : {e}", e = e).to_string())?;
     let tube = enfant.stdout.take().ok_or_else(|| "stdout".to_string())?;
@@ -404,7 +505,7 @@ fn preparer(m: &Modele, strata: &Path, lieu: &Path, arret: &AtomicBool, dire: &m
         std::thread::sleep(Duration::from_millis(300));
     };
     let _ = lecture.join();
-    let reglage = dossier.join(&m.reglage);
+    let reglage = if officiel { strata } else { dossier.as_path() }.join(&m.reglage);
     if !code.success() || !reglage.is_file() {
         let l = lignes.lock().unwrap();
         let fin: Vec<&str> = l.iter().rev().take(4).rev().map(String::as_str).collect();
@@ -420,8 +521,14 @@ fn preparer(m: &Modele, strata: &Path, lieu: &Path, arret: &AtomicBool, dire: &m
 }
 
 /// Télécharge puis prépare un modèle. `dire` reçoit l'avancement, en une ligne.
-pub fn installer(m: &Modele, strata: &Path, arret: &AtomicBool, dire: &mut dyn FnMut(String)) -> Result<(), String> {
-    let lieu = strata.join("models").join(&m.dossier);
+pub fn installer(m: &Modele, strata: &Path, port: u64, arret: &AtomicBool, dire: &mut dyn FnMut(String)) -> Result<(), String> {
+    let lieu = lieu_du_modele(m, strata);
+    // un téléchargement commencé par Atelier 0.3.4 ou 0.3.5 : on le reprend au lieu de recommencer
+    let ancien = strata.join("models").join(&m.dossier);
+    if !lieu.exists() && ancien.is_dir() {
+        let _ = lieu.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::rename(&ancien, &lieu);
+    }
     std::fs::create_dir_all(&lieu).map_err(|e| t!("Dossier du modèle impossible à créer : {e}", e = e).to_string())?;
     let agent = crate::api::agent_http(Duration::from_secs(60));
     let total = m.octets();
@@ -454,7 +561,7 @@ pub fn installer(m: &Modele, strata: &Path, arret: &AtomicBool, dire: &mut dyn F
     }
     dire(t!("{nom} : préparation par Strata (quelques minutes)…", nom = m.nom));
     let nom = m.nom.clone();
-    preparer(m, strata, &lieu, arret, &mut |ligne| dire(t!("{nom} : {ligne}", nom = nom, ligne = ligne.chars().take(110).collect::<String>())))
+    preparer(m, strata, port, &lieu, arret, &mut |ligne| dire(t!("{nom} : {ligne}", nom = nom, ligne = ligne.chars().take(110).collect::<String>())))
 }
 
 /// Lit la liste et mesure la machine, dans un fil à part.
@@ -490,7 +597,7 @@ pub fn ouvrir(suivi: Arc<Mutex<Suivi>>, strata: Option<PathBuf>, redessiner: imp
 }
 
 /// Installe le modèle `id` de la liste, dans un fil à part. Un seul à la fois.
-pub fn lancer(suivi: Arc<Mutex<Suivi>>, id: &str, strata: PathBuf, redessiner: impl Fn() + Send + 'static) {
+pub fn lancer(suivi: Arc<Mutex<Suivi>>, id: &str, strata: PathBuf, port: u64, redessiner: impl Fn() + Send + 'static) {
     let (modele, arret) = {
         let mut s = suivi.lock().unwrap();
         if s.travail.is_some() {
@@ -504,7 +611,7 @@ pub fn lancer(suivi: Arc<Mutex<Suivi>>, id: &str, strata: PathBuf, redessiner: i
         (m, s.arret.clone())
     };
     std::thread::spawn(move || {
-        let resultat = installer(&modele, &strata, &arret, &mut |ligne| {
+        let resultat = installer(&modele, &strata, port, &arret, &mut |ligne| {
             suivi.lock().unwrap().ligne = ligne;
             redessiner();
         });
@@ -623,7 +730,7 @@ mod essais {
         println!("empêchement : {:?}", empechement(m, Some(&strata), &mesurer(Some(&strata))));
         let arret = AtomicBool::new(false);
         let mut derniere = String::new();
-        let r = installer(m, &strata, &arret, &mut |l| {
+        let r = installer(m, &strata, 8080, &arret, &mut |l| {
             if l != derniere {
                 println!("{l}");
                 derniere = l;
@@ -631,6 +738,50 @@ mod essais {
         });
         println!("résultat : {r:?}");
         assert!(r.is_ok() && deja_installe(m, Some(&strata)));
+    }
+
+    /// L'installeur officiel de Strata : les réglages dans « install », le programme dans « terminal\\current ».
+    #[test]
+    fn strata_installe_par_son_installeur_est_reconnu() {
+        let m = &lire_liste(LISTE)[0];
+        let base = std::env::temp_dir().join(format!("atelier-catalogue-officiel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let programme = |d: &Path| {
+            for f in ["serve/server.py", "setup.py", "python/python.exe", "strata_control/x.py"] {
+                std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+                std::fs::write(d.join(f), b"").unwrap();
+            }
+        };
+        let (reglages, ailleurs, voisin) = (base.join("install"), base.join("app").join("control"), base.join("terminal").join("current"));
+        std::fs::create_dir_all(&reglages).unwrap();
+        assert!(empechement(m, Some(&reglages), &Machine::default()).is_some());
+        // le réglage d'un modèle dit où est le programme
+        programme(&ailleurs);
+        std::fs::write(reglages.join("strata-m.json"), serde_json::json!({"model_name": "m", "cwd": ailleurs.to_string_lossy()}).to_string()).unwrap();
+        assert_eq!(empechement(m, Some(&reglages), &Machine::default()), None);
+        let (d, hote) = installation_strata(&reglages, &m.exige).unwrap();
+        assert_eq!(d, ailleurs);
+        assert!(strata_officiel(&reglages, &d, &hote));
+        // trop ancien là, assez récent dans le dossier voisin : c'est le voisin
+        std::fs::remove_file(ailleurs.join("strata_control/x.py")).unwrap();
+        assert!(empechement(m, Some(&reglages), &Machine::default()).unwrap().contains("0.2.36.1"));
+        programme(&voisin);
+        assert_eq!(installation_strata(&reglages, &m.exige).unwrap().0, voisin);
+        // les modèles vont dans le dossier choisi dans Strata, jamais dans « install\\models » que Strata vide
+        assert!(!lieu_du_modele(m, &reglages).starts_with(&reglages));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn le_port_et_le_dossier_sont_ceux_de_la_personne() {
+        let m = &lire_liste(include_str!("../catalogue.json"))[0];
+        let o = options(m, "D:\\IA\\m", 8080);
+        let i = o.iter().position(|a| a == "--port").unwrap();
+        assert_eq!(o[i + 1], "8080");
+        assert!(o.iter().any(|a| a.starts_with("D:\\IA\\m\\")) && !o.iter().any(|a| a.contains("{dossier}")));
+        let strata = Path::new("C:\\Strata\\install");
+        assert!(dossier_convient(Path::new("D:\\IA"), strata) && dossier_convient(Path::new("C:\\Strata\\install2"), strata));
+        assert!(!dossier_convient(strata, strata) && !dossier_convient(Path::new("c:\\strata\\install\\models"), strata));
     }
 
     #[test]
