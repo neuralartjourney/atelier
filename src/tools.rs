@@ -194,7 +194,7 @@ pub fn tronquer_milieu(texte: &str, max: usize) -> String {
 
 // ------------------------------------------------------------------------------------------ définitions
 
-pub fn definitions(avec_assistant: bool, ecran: bool, images: bool) -> Vec<Value> {
+pub fn definitions(avec_assistant: bool, ecran: bool, images: bool, navigateur: bool) -> Vec<Value> {
     let mut d = vec![
         outil("Read", tm!("Lit un fichier texte, ou montre une image (png, jpg, gif, bmp, webp). Pour un texte, renvoie les lignes numérotées. Par défaut les 2000 premières lignes ; pour un grand fichier, utiliser offset et limit. À faire avant toute modification d'un fichier."),
             json!({"file_path": {"type": "string", "description": tm!("Chemin du fichier (absolu, ou relatif au dossier de travail).")},
@@ -261,6 +261,15 @@ pub fn definitions(avec_assistant: bool, ecran: bool, images: bool) -> Vec<Value
                    "file_path": {"type": "string", "description": tm!("Où enregistrer l'image, dans le dossier de travail (par défaut : images/ avec un nom tiré de la description).")}}),
             &["prompt"]));
     }
+    if navigateur {
+        d.push(outil("Browser", tm!("Utilise le navigateur intégré, que la personne voit à côté de la conversation. open : ouvre url et lit la page. read : relit la page (texte et éléments numérotés). click : clique sur element. type : remplit element avec text (enter pour valider). scroll : descend (text = up pour monter). back : page précédente. screenshot : montre la page en image. Pour une page construite par du JavaScript, essayer un site ou vérifier une page qu'on vient d'écrire ; pour lire un simple texte, WebFetch suffit."),
+            json!({"action": {"type": "string", "enum": ["open", "read", "click", "type", "scroll", "back", "screenshot"]},
+                   "url": {"type": "string", "description": tm!("Pour open : une adresse web, ou un fichier du dossier de travail (index.html).")},
+                   "element": {"type": "integer", "description": tm!("Pour click et type : le numéro de l'élément dans la dernière lecture de la page.")},
+                   "text": {"type": "string", "description": tm!("Pour type : le texte à écrire, ou le choix d'une liste.")},
+                   "enter": {"type": "boolean", "description": tm!("Pour type : appuyer sur Entrée après le texte (faux par défaut).")}}),
+            &["action"]));
+    }
     if ecran {
         d.push(outil("Screenshot", tm!("Photographie l'écran de l'ordinateur et vous montre l'image, avec la liste des fenêtres visibles et leur rectangle. À faire avant tout Click, et après chaque geste pour voir le résultat. Sans window, tout l'écran principal ; avec window, cette fenêtre seulement (image plus nette). La personne doit donner son accord."),
             json!({"window": {"type": "string", "description": tm!("Une partie du titre de la fenêtre à photographier, ou le nom de son programme (facultatif).")}}),
@@ -297,6 +306,10 @@ pub fn resume(cfg: &Config, nom: &str, args: &Value) -> String {
         "TodoWrite" => t!("Étapes du travail").to_string(),
         "Background" => t!("Commandes en fond").to_string(),
         "WebFetch" => t!("Page web({adresse})", adresse = couper(chaine(args, "url").unwrap_or(""), 80)),
+        "Browser" => {
+            let quoi = chaine(args, "url").or(chaine(args, "text")).map(str::to_string).or_else(|| args.get("element").map(|e| format!("[{e}]"))).unwrap_or_default();
+            t!("Navigateur({action} {cible})", action = crate::navigateur::action(args), cible = couper(&quoi.replace('\n', " "), 70)).replace(" )", ")")
+        }
         "Agent" => t!("Assistant secondaire({tache})", tache = couper(chaine(args, "description").unwrap_or(""), 60)),
         "GenerateImage" => t!("Image({description})", description = couper(&chaine(args, "prompt").unwrap_or("").replace('\n', " "), 70)),
         "Screenshot" => match chaine(args, "window") {
@@ -1489,6 +1502,18 @@ pub fn executer(
         "Background" => commandes_en_fond(etat, args),
         "TodoWrite" => taches(etat, args),
         "WebFetch" => page_web(http, args),
+        "Browser" if !cfg.navigateur => Sortie::echec(tm!("Le navigateur n'est disponible que dans la fenêtre d'Atelier.")),
+        "Browser" => match crate::navigateur::executer(cfg, args, &crate::navigateur::cible(cfg, args), annule) {
+            Ok((texte, image)) => {
+                let montree = image.is_some();
+                if montree {
+                    etat.image_en_attente = image;
+                }
+                let n = texte.chars().count();
+                Sortie::ok(texte, if montree { t!("image montrée au modèle").to_string() } else { tm!("{n} caractères", n = n) })
+            }
+            Err(e) => Sortie::echec(e),
+        },
         "GenerateImage" => Sortie::echec(tm!("La création d'images n'est pas disponible ici.")),
         "Screenshot" | "Click" | "Type" if !cfg.ecran => Sortie::echec(tm!("Le pilotage de l'écran n'est pas activé. La personne peut l'activer avec le réglage « screen_control » ou l'option --screen, dans la fenêtre d'Atelier.")),
         "Screenshot" if !cfg.lit_les_images() => Sortie::echec(tm!("Le modèle en service ne sait pas lire les images : une capture d'écran ne lui servirait à rien. Dites-le à la personne.")),
@@ -1527,6 +1552,7 @@ pub fn nom_canonique(nom: &str) -> String {
         "shell" | "bash" | "powershell" | "run_command" | "execute_command" | "terminal" | "commande" => "Shell",
         "todowrite" | "todo_write" | "todo" | "update_todos" => "TodoWrite",
         "webfetch" | "web_fetch" | "fetch" | "fetch_url" => "WebFetch",
+        "browser" | "navigate" | "browser_navigate" | "open_url" | "navigateur" => "Browser",
         "agent" | "task" | "subagent" => "Agent",
         "background" | "bash_output" | "shell_output" | "kill_shell" | "background_tasks" => "Background",
         "generateimage" | "generate_image" | "create_image" | "image_generation" | "text_to_image" | "generer_image" => "GenerateImage",

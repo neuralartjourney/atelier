@@ -292,6 +292,7 @@ impl Permissions {
         match outil {
             "Shell" => s("command"),
             "WebFetch" => tools::domaine(&s("url")),
+            "Browser" => crate::navigateur::cible(cfg, args),
             "Read" | "Write" | "Edit" => tools::resoudre(cfg, &s("file_path")).to_string_lossy().to_string(),
             // Un clic ou une frappe vise un programme : c'est lui que les règles nomment.
             "Click" | "Type" => crate::ecran::programme_vise(outil, args),
@@ -362,7 +363,7 @@ impl Permissions {
                 }
             }
         }
-        if self.mode == Mode::Plan && !lecture && outil != "WebFetch" && outil != "Screenshot" {
+        if self.mode == Mode::Plan && !lecture && outil != "WebFetch" && outil != "Screenshot" && !(outil == "Browser" && !crate::navigateur::agit(args)) {
             return Verdict::Refuse(
                 t!("Mode plan : seules les lectures sont permises. Présentez votre plan à la personne, elle changera de mode pour l'exécuter.")
                     .to_string(),
@@ -370,7 +371,7 @@ impl Permissions {
         }
         // Un clic ou une frappe agit hors d'Atelier, dans n'importe quel programme : même en « tout autoriser », la
         // personne donne son accord (une fois par programme si elle le veut).
-        let geste = matches!(outil, "Click" | "Type");
+        let geste = matches!(outil, "Click" | "Type") || (outil == "Browser" && crate::navigateur::agit(args));
         if (self.mode == Mode::ToutAutoriser && !geste) || lecture {
             return Verdict::Autorise;
         }
@@ -417,6 +418,26 @@ impl Permissions {
                         t!("Oui, et ne plus demander pour le site {cible} pendant la session", cible = cible),
                         Toujours::Regle(Regle { outil: "WebFetch".to_string(), motif: Some(format!("domaine:{cible}")) }),
                     )),
+                }
+            }
+            "Browser" => {
+                // Une page du dossier de travail s'ouvre et s'essaie librement : l'assistant peut déjà la lire et l'écrire.
+                if let Some(fichier) = crate::navigateur::chemin_local(&cible) {
+                    return if tools::dans_les_dossiers(cfg, &fichier) { Verdict::Autorise } else { Verdict::Demander { toujours: None } };
+                }
+                // Lire un site et agir dessus (cliquer, écrire) sont deux accords différents.
+                let agit = crate::navigateur::agit(args);
+                let regle = if agit { "BrowserAct" } else { "Browser" };
+                if self.permis_par_regle(regle, &cible) {
+                    return Verdict::Autorise;
+                }
+                let phrase = if agit {
+                    t!("Oui, et ne plus demander pour cliquer et écrire sur {cible} pendant la session", cible = cible)
+                } else {
+                    t!("Oui, et ne plus demander pour le site {cible} pendant la session", cible = cible)
+                };
+                Verdict::Demander {
+                    toujours: (!cible.is_empty()).then(|| (phrase, Toujours::Regle(Regle { outil: regle.to_string(), motif: Some(format!("domaine:{cible}")) }))),
                 }
             }
             "Screenshot" => {
@@ -478,6 +499,29 @@ impl Permissions {
 #[cfg(test)]
 mod essais {
     use super::*;
+
+    #[test]
+    fn le_navigateur_demande_par_site_et_a_part_pour_agir() {
+        let dossier = std::env::temp_dir().join(format!("atelier-nav-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).unwrap();
+        std::fs::write(dossier.join("page.html"), "x").unwrap();
+        let mut cfg = Config::defaut(dossier.clone());
+        cfg.mode = Mode::Normal;
+        let mut p = Permissions::nouvelles(&cfg);
+        let ouvrir = |u: &str| serde_json::json!({"action": "open", "url": u});
+        let Verdict::Demander { toujours: Some((_, regle)) } = p.decider(&cfg, "Browser", &ouvrir("https://exemple.fr/a")) else { panic!("aucune demande") };
+        p.retenir(&regle);
+        assert!(matches!(p.decider(&cfg, "Browser", &ouvrir("exemple.fr/b")), Verdict::Autorise));
+        assert!(matches!(p.decider(&cfg, "Browser", &ouvrir("https://autre.fr")), Verdict::Demander { .. }));
+        assert!(matches!(p.decider(&cfg, "Browser", &ouvrir("page.html")), Verdict::Autorise));
+        // cliquer demande toujours, même en « tout autoriser »
+        p.mode = Mode::ToutAutoriser;
+        assert!(matches!(p.decider(&cfg, "Browser", &serde_json::json!({"action": "click", "element": 1})), Verdict::Demander { .. }));
+        assert!(matches!(p.decider(&cfg, "Browser", &ouvrir("https://autre.fr")), Verdict::Autorise));
+        p.mode = Mode::Plan;
+        assert!(matches!(p.decider(&cfg, "Browser", &serde_json::json!({"action": "click", "element": 1})), Verdict::Refuse(_)));
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
 
     #[test]
     fn lectures_et_prefixes() {

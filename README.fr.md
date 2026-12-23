@@ -13,7 +13,7 @@ d'abord votre accord.
 ![La fenêtre d'Atelier](docs/apercu.fr.png)
 
 - **Local.** Le modèle tourne chez vous, vos conversations restent sur votre disque. Rien ne sort, sauf quand le
-  modèle demande à lire une page web et que vous dites oui.
+  modèle demande à lire une page web et que vous dites oui, ou quand vous naviguez dans le navigateur intégré.
 - **Autonome.** À l'ouverture, Atelier lance lui-même le moteur du modèle ; à la fermeture, il l'arrête et rend la
   carte graphique.
 - **Sous votre contrôle.** Lire est libre ; écrire, lancer une commande ou aller sur le web demande votre accord.
@@ -188,6 +188,25 @@ Il faut deux fichiers de whisper.cpp, qui ne font pas partie d'Atelier. Mettez-l
 
 `whisper-cli.exe` avec un modèle Whisper marche aussi, plus lentement. Les réglages `voice_exe`, `voice_model` et
 `voice_language` (Whisper seulement : `fr`, `en`… ou `auto`) permettent de les mettre ailleurs.
+
+## Le navigateur intégré
+
+Le bouton « 🌐 Navigateur », en haut de la fenêtre (ou Ctrl+B), ouvre une page web à côté de la conversation. Vous y
+naviguez normalement, et le modèle peut se servir de la même page : ouvrir une adresse, la lire, cliquer, remplir un
+formulaire, la prendre en photo. C'est aussi pratique pour essayer une page qu'il vient d'écrire (`index.html` dans
+votre projet).
+
+- Lire un site demande votre accord une fois par site. Cliquer et écrire est un accord à part, toujours demandé, même
+  en mode « tout autoriser ». « Oui, et ne plus demander » retient ce site pour la session
+  (`Browser(domaine:exemple.fr)` et `BrowserAct(domaine:exemple.fr)` dans le réglage `permissions` le font pour de
+  bon). Les fichiers de votre dossier de travail s'ouvrent sans demander.
+- Le modèle ne lit ni ne remplit jamais un champ de mot de passe : vous tapez les vôtres vous-même. Si vous ouvrez un
+  compte sur un site, le modèle peut ensuite lire ce que ce site vous montre, une fois le site autorisé.
+- La page tourne dans WebView2, le moteur d'Edge fourni avec Windows, avec son propre profil
+  (`%USERPROFILE%\.atelier\navigateur`) : les comptes ouverts dans votre navigateur habituel n'y sont pas. Des mots
+  tapés dans la barre d'adresse sont cherchés sur DuckDuckGo.
+- Il ne marche que dans la fenêtre (pas avec `--terminal` ni `-p`). Pour l'enlever, mettez `"browser": false` dans
+  `settings.json`.
 
 ## Voir et utiliser l'écran (facultatif, expérimental)
 

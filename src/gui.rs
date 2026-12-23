@@ -59,6 +59,8 @@ enum Action {
     ArreterInstallation,
     /// Où ranger les modèles téléchargés : vrai pour choisir, faux pour revenir au dossier de Strata.
     DossierModeles(bool),
+    /// Ouvrir ou fermer le volet du navigateur.
+    Navigateur,
 }
 
 pub struct Fenetre {
@@ -83,6 +85,8 @@ pub struct Fenetre {
     maj: Arc<Mutex<crate::maj::Etat>>,
     /// La recherche d'une version plus récente, faite une fois à l'ouverture.
     maj_cherchee: bool,
+    /// Le volet du navigateur, à la place des informations de droite quand il est ouvert.
+    navigateur: crate::navigateur::Volet,
     /// Les modèles à télécharger, et l'installation en cours.
     catalogue: Arc<Mutex<crate::catalogue::Suivi>>,
     /// Les listes de gauche, relues sur le disque par un fil à part (avec le dossier qu'elles concernent).
@@ -641,7 +645,13 @@ impl Fenetre {
     fn nouvelle(cc: &eframe::CreationContext<'_>, app: App, image: Option<PathBuf>, erreur_image: Arc<Mutex<Option<String>>>) -> Fenetre {
         polices(&cc.egui_ctx);
         style(&cc.egui_ctx);
-        Fenetre::vide(app, image, erreur_image)
+        let mut f = Fenetre::vide(app, image, erreur_image);
+        if f.app.cfg.navigateur {
+            f.navigateur.brancher(&cc.egui_ctx);
+            #[cfg(debug_assertions)]
+            crate::navigateur::essai_reel(f.app.cfg.clone(), cc.egui_ctx.clone());
+        }
+        f
     }
 
     fn vide(app: App, image: Option<PathBuf>, erreur_image: Arc<Mutex<Option<String>>>) -> Fenetre {
@@ -662,6 +672,7 @@ impl Fenetre {
             hauteurs: Default::default(),
             maj: Default::default(),
             maj_cherchee: false,
+            navigateur: Default::default(),
             catalogue: Default::default(),
             listes_recues: Default::default(),
             lecture_en_cours: Default::default(),
@@ -1668,6 +1679,7 @@ impl Fenetre {
                     self.appliquer(ctx, Action::Catalogue);
                 }
             }
+            Action::Navigateur => self.navigateur.basculer(),
             Action::ArreterInstallation => {
                 self.catalogue.lock().unwrap().arret.store(true, std::sync::atomic::Ordering::Relaxed);
             }
@@ -1757,7 +1769,11 @@ impl Fenetre {
 }
 
 impl eframe::App for Fenetre {
-    fn update(&mut self, ctx: &egui::Context, _cadre: &mut eframe::Frame) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.navigateur.fermer();
+    }
+
+    fn update(&mut self, ctx: &egui::Context, cadre: &mut eframe::Frame) {
         while let Ok(m) = self.app.rx_msg.try_recv() {
             self.app.recevoir(m);
             self.listes_lues = self.listes_lues.filter(|_| self.app.occupe);
@@ -1918,6 +1934,9 @@ impl eframe::App for Fenetre {
         if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
             actions.push(Action::Dictee);
         }
+        if self.app.cfg.navigateur && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::B)) {
+            actions.push(Action::Navigateur);
+        }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
             // Ctrl+F : chercher dans la conversation
             self.recherche.get_or_insert_with(String::new);
@@ -1950,7 +1969,15 @@ impl eframe::App for Fenetre {
 
         let cote = egui::Frame::new().fill(FOND_COTE).inner_margin(egui::Margin::symmetric(10, 0));
         egui::SidePanel::left("gauche").frame(cote).resizable(true).default_width(270.0).width_range(200.0..=420.0).show(ctx, |ui| self.panneau_gauche(ui, &mut actions));
-        egui::SidePanel::right("droite").frame(cote).resizable(true).default_width(290.0).width_range(220.0..=440.0).show(ctx, |ui| self.panneau_droit(ui, &mut actions));
+        self.navigateur.servir(ctx, cadre);
+        if self.navigateur.ouvert {
+            // la page est une fenêtre de Windows posée par-dessus : elle s'efface devant une liste ou une question
+            let cachee = ctx.memory(|m| m.any_popup_open()) || self.fermeture == 1 || ctx.input(|i| !i.raw.hovered_files.is_empty());
+            let max = (ctx.screen_rect().width() - 640.0).max(320.0);
+            egui::SidePanel::right("navigateur").frame(egui::Frame::new().fill(FOND_COTE).inner_margin(egui::Margin::symmetric(6, 0))).resizable(true).default_width(max.min(620.0)).width_range(300.0..=max).show(ctx, |ui| self.navigateur.dessiner(ui, cadre, cachee));
+        } else {
+            egui::SidePanel::right("droite").frame(cote).resizable(true).default_width(290.0).width_range(220.0..=440.0).show(ctx, |ui| self.panneau_droit(ui, &mut actions));
+        }
         let centre = egui::Frame::new().fill(FOND);
         egui::TopBottomPanel::bottom("bas").frame(centre).show_separator_line(false).show(ctx, |ui| self.bas(ui, &mut actions));
         egui::TopBottomPanel::top("haut").frame(centre.inner_margin(egui::Margin::symmetric(16, 8))).show(ctx, |ui| {
@@ -1964,7 +1991,14 @@ impl eframe::App for Fenetre {
                 })
             });
             ui.horizontal(|ui| {
-                ui.add(egui::Label::new(en_ligne(titre.as_deref().unwrap_or(t!("Nouvelle conversation")), 14.5, TEXTE, true)).truncate());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.app.cfg.navigateur && ui.selectable_label(self.navigateur.ouvert, t!("🌐 Navigateur")).on_hover_text(t!("Ouvrir ou fermer le navigateur intégré (Ctrl+B)")).clicked() {
+                        actions.push(Action::Navigateur);
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(en_ligne(titre.as_deref().unwrap_or(t!("Nouvelle conversation")), 14.5, TEXTE, true)).truncate());
+                    });
+                });
             });
             // la recherche dans la conversation (Ctrl+F)
             let mut pas = 0isize;
@@ -2043,7 +2077,8 @@ pub fn ouvrir(mut app: App, image: Option<PathBuf>) -> i32 {
         .with_min_inner_size([760.0, 480.0])
         .with_drag_and_drop(true)
         .with_icon(icone());
-    if controle {
+    let essai = cfg!(debug_assertions) && std::env::var_os("ATELIER_ESSAI_NAVIGATEUR").is_some();
+    if controle || essai {
         fenetre = fenetre.with_active(false);
         if cfg!(windows) {
             fenetre = fenetre.with_window_level(egui::WindowLevel::AlwaysOnBottom);

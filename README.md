@@ -11,7 +11,7 @@ anything that writes a file, runs a command or goes on the web asks for your app
 ![The Atelier window](docs/apercu.png)
 
 - **Local.** The model runs on your machine; your conversations stay on your disk. Nothing goes out, except when
-  the model asks to read a web page and you say yes.
+  the model asks to read a web page and you say yes, or when you browse in the built-in browser.
 - **Self-contained.** When it opens, Atelier starts the model engine by itself; when it closes, it stops the
   engine and gives the graphics card back.
 - **Under your control.** Reading is free; writing, running a command or going on the web needs your approval.
@@ -179,6 +179,24 @@ It needs two files from whisper.cpp, which are not part of Atelier. Put them in 
 
 `whisper-cli.exe` with a Whisper model also works, slower. The settings `voice_exe`, `voice_model` and
 `voice_language` (Whisper only: `fr`, `en`… or `auto`) point elsewhere if you prefer.
+
+## The built-in browser
+
+The "🌐 Browser" button at the top of the window (or Ctrl+B) opens a web page next to the conversation. You browse in
+it as usual, and the model can use the same page: open an address, read it, click, fill in a form, take a picture of
+it. It is also handy to try a page the model has just written (`index.html` in your project).
+
+- Reading a site asks for your approval once per site. Clicking and typing is a separate approval, always asked, even in
+  "allow everything" mode. "Yes, and don't ask again" remembers that site for the session (`Browser(domain:example.com)`
+  and `BrowserAct(domain:example.com)` in the `permissions` settings do it for good). Files of your working folder
+  open without asking.
+- The model never sees or fills in a password field: you type your passwords yourself. If you sign in to a site, the
+  model can then read what that site shows you, once you have approved that site.
+- The page runs in WebView2, the Edge engine that comes with Windows, with its own profile
+  (`%USERPROFILE%\.atelier\navigateur`): the accounts opened in your usual browser are not there. Words typed in the
+  address bar are searched on DuckDuckGo.
+- It only works in the window (not with `--terminal` or `-p`). To remove it, put `"browser": false` in
+  `settings.json`.
 
 ## Seeing and using the screen (optional, experimental)
 

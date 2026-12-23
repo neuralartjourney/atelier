@@ -12,6 +12,7 @@ mod config;
 mod ecran;
 mod console;
 mod moteur;
+mod navigateur;
 mod permissions;
 mod presse_papiers;
 mod render;
@@ -190,6 +191,7 @@ fn reglages(o: &Options) -> Result<Config, String> {
     // L'écran ne se pilote que depuis la fenêtre : c'est là qu'Atelier sait reconnaître et protéger sa propre fenêtre.
     let sans_fenetre = o.imprimer || o.terminal || o.image.is_some() || (!std::io::stdout().is_terminal() && !o.demande.join(" ").trim().is_empty());
     c.ecran = (c.ecran || o.ecran) && !sans_fenetre;
+    c.navigateur &= !sans_fenetre;
     if let Some(n) = o.tours {
         c.max_turns = n.max(1);
     }
