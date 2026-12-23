@@ -227,14 +227,41 @@ pub fn est_reglage_strata(p: &Path) -> bool {
 }
 
 /// Le dossier des réglages de Strata : celui du modèle en service s'il vient de Strata, sinon celui retenu
-/// (« strata_dir »).
+/// (« strata_dir »), sinon celui de l'installeur officiel : un Strata qui n'a encore aucun modèle est ainsi reconnu.
 pub fn dossier_strata(cfg: &Config) -> Option<PathBuf> {
     if est_reglage_strata(&cfg.strata_config) {
-        return cfg.strata_config.parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf);
+        if let Some(d) = cfg.strata_config.parent().filter(|d| d.is_dir()) {
+            return Some(d.to_path_buf());
+        }
     }
     lire_json(&dossier_appli().join("settings.json"))
         .and_then(|v| v.get("strata_dir").and_then(Value::as_str).map(PathBuf::from))
-        .filter(|d| d.is_dir())
+        // le dossier des réglages de l'installeur officiel n'existe qu'à partir du premier modèle
+        .filter(|d| d.is_dir() || d.parent().is_some_and(|p| strata_officiel_dans(p).as_ref() == Some(d)))
+        .or_else(|| std::env::var_os("LOCALAPPDATA").and_then(|l| strata_officiel_dans(&PathBuf::from(l).join("Strata"))))
+}
+
+/// Le dossier des réglages (…\Strata\install) d'un Strata posé par son installeur officiel dans `base`, si son
+/// programme (…\Strata\terminal\current) y est.
+pub fn strata_officiel_dans(base: &Path) -> Option<PathBuf> {
+    dossier_du_moteur(&base.join("terminal").join("current")).map(|_| base.join("install"))
+}
+
+/// Retient où est Strata, montré par la personne.
+pub fn retenir_dossier_strata(d: &Path) {
+    retenir_reglage("strata_dir", &d.to_string_lossy());
+}
+
+/// Vrai si aucun modèle n'est encore branché : ni réglage de Strata, ni autre programme, ni adresse choisie.
+fn aucun_modele(cfg: &Config) -> bool {
+    cfg.externe.is_none() && !cfg.strata_config.is_file() && cfg.base_url == format!("http://127.0.0.1:{PORT_DEFAUT}")
+}
+
+fn reglages_de_strata(cfg: &Config) -> Vec<PathBuf> {
+    let Some(lecture) = dossier_strata(cfg).and_then(|d| std::fs::read_dir(d).ok()) else { return Vec::new() };
+    let mut l: Vec<PathBuf> = lecture.filter_map(Result::ok).map(|e| e.path()).filter(|p| est_reglage_strata(p)).collect();
+    l.sort();
+    l
 }
 
 /// Le dossier des modèles propres à Atelier : un fichier .json par modèle, avec la commande qui lance son moteur
@@ -245,6 +272,10 @@ pub fn dossier_modeles() -> PathBuf {
 
 /// Le port sur lequel les modèles sont servis : celui du réglage de Strata en service.
 pub fn port_des_modeles(cfg: &Config) -> u64 {
+    if aucun_modele(cfg) {
+        // rien n'est branché : le port des modèles que Strata a déjà, pour que le prochain soit rangé avec eux
+        return reglages_de_strata(cfg).iter().find_map(|p| lire_json(p)?.get("port")?.as_u64()).unwrap_or(PORT_DEFAUT);
+    }
     // branché sur LM Studio ou Ollama : l'adresse en service est la leur ; on garde le port du réglage de Strata
     if cfg.externe.is_some() {
         lire_json(&cfg.strata_config).and_then(|v| v.get("port").and_then(Value::as_u64)).unwrap_or(PORT_DEFAUT)
@@ -257,13 +288,9 @@ pub fn port_des_modeles(cfg: &Config) -> u64 {
 /// et les fichiers du dossier `modeles` d'Atelier ; tous sur le même port (le guetteur du serveur écoute ce port).
 /// Liste de (réglage, nom affiché), triée par nom.
 pub fn modeles_disponibles(cfg: &Config) -> Vec<(PathBuf, String)> {
-    let port = port_des_modeles(cfg);
-    let mut fichiers: Vec<PathBuf> = Vec::new();
-    if let Some(dossier) = dossier_strata(cfg) {
-        if let Ok(lecture) = std::fs::read_dir(dossier) {
-            fichiers.extend(lecture.filter_map(Result::ok).map(|e| e.path()).filter(|p| est_reglage_strata(p)));
-        }
-    }
+    // tant que rien n'est branché, tous les modèles sont proposés, quel que soit leur port
+    let (port, tous) = (port_des_modeles(cfg), aucun_modele(cfg));
+    let mut fichiers = reglages_de_strata(cfg);
     if let Ok(lecture) = std::fs::read_dir(dossier_modeles()) {
         fichiers.extend(
             lecture.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))),
@@ -274,7 +301,7 @@ pub fn modeles_disponibles(cfg: &Config) -> Vec<(PathBuf, String)> {
         .filter_map(|p| {
             let v = lire_json(&p)?;
             v.get("model_name")?.as_str()?;
-            if v.get("port").and_then(Value::as_u64).unwrap_or(PORT_DEFAUT) != port {
+            if !tous && v.get("port").and_then(Value::as_u64).unwrap_or(PORT_DEFAUT) != port {
                 return None;
             }
             let nom = v.get("display_name").or_else(|| v.get("model_name")).and_then(Value::as_str).unwrap_or_default().to_string();
@@ -806,6 +833,26 @@ mod essais_changement_de_modele {
             assert!(cmd[1].ends_with("server.py") && cmd.contains(&"--config".to_string()), "{nom} : {cmd:?}");
             let _ = std::fs::remove_dir_all(&d);
         }
+    }
+
+    #[test]
+    fn un_strata_sans_aucun_modele_est_reconnu() {
+        let base = std::env::temp_dir().join(format!("atelier-essai-strata-neuf-{}", std::process::id()));
+        let courant = base.join("terminal").join("current");
+        assert_eq!(strata_officiel_dans(&base), None);
+        for f in [courant.join("serve").join("server.py"), courant.join("python").join("python.exe")] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "").unwrap();
+        }
+        assert_eq!(strata_officiel_dans(&base), Some(base.join("install")), "le dossier « install » n'existe pas encore");
+        // les modèles que Strata a posés sur son propre port sont proposés tant que rien n'est branché
+        std::fs::create_dir_all(base.join("install")).unwrap();
+        reglage(&base.join("install"), "strata-a.json", serde_json::json!({"model_name": "a", "port": 8080}));
+        let mut cfg = Config::defaut(PathBuf::from("."));
+        cfg.strata_config = base.join("install").join("strata-disparu.json");
+        assert_eq!(port_des_modeles(&cfg), 8080);
+        assert!(modeles_disponibles(&cfg).iter().any(|(_, n)| n == "a"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

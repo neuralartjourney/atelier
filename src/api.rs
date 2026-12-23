@@ -108,6 +108,15 @@ fn agent_court(base_url: &str, delai: Duration) -> ureq::Agent {
     b.build()
 }
 
+/// Ce que « /health » dit des images : « vision » pour la plupart des modèles, « images » pour d'autres (Muse-Glimmer).
+fn lit_les_images(v: &Value) -> bool {
+    match v.get("vision").filter(|o| !o.is_null()).or_else(|| v.get("images")) {
+        Some(Value::Bool(b)) => *b,
+        Some(o) => o.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+        None => false,
+    }
+}
+
 /// Demande au serveur s'il est prêt. Ne fait pas travailler le modèle.
 /// LM Studio et Ollama n'ont pas la page « /health » de Strata (LM Studio y répond par une erreur) : s'ils donnent
 /// leur liste de modèles, ils sont prêts.
@@ -122,11 +131,7 @@ pub fn sante(base_url: &str, delai: Duration) -> Option<Sante> {
     let Some(v) = lue.filter(|v| v.is_object() && v.get("error").is_none()) else {
         return lister_modeles(base_url, cle(), delai).map(|_| Sante { charge: true, ..Sante::default() });
     };
-    let images = match v.get("vision") {
-        Some(Value::Bool(b)) => *b,
-        Some(o) => o.get("enabled").and_then(Value::as_bool).unwrap_or(false),
-        None => false,
-    };
+    let images = lit_les_images(&v);
     Some(Sante {
         modele: v.get("model").and_then(Value::as_str).unwrap_or("").to_string(),
         max_context: v.get("max_context").and_then(Value::as_u64).unwrap_or(0),
@@ -478,5 +483,18 @@ mod essais_moteur_externe {
         let ollama = json!({"models": [{"name": "gemma4:latest", "model": "gemma4:latest", "context_length": 4096}]});
         assert_eq!(details_depuis(None, Some(&ollama), "gemma4"), Some((4096, None)));
         assert_eq!(details_depuis(None, Some(&ollama), "autre"), None);
+    }
+}
+
+#[cfg(test)]
+mod essais_sante {
+    use serde_json::json;
+
+    #[test]
+    fn la_lecture_des_images_est_reconnue_sous_ses_deux_noms() {
+        let lit = |v| super::lit_les_images(&v);
+        assert!(lit(json!({"vision": {"enabled": true}})) && lit(json!({"vision": true})));
+        assert!(lit(json!({"family": "muse", "images": true})));
+        assert!(!lit(json!({"vision": {"enabled": false}, "images": true})) && !lit(json!({"images": false})) && !lit(json!({})));
     }
 }

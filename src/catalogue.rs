@@ -215,6 +215,20 @@ fn installation_strata(strata: &Path, exige: &str) -> Option<(PathBuf, PathBuf)>
     trouves.iter().find(|(d, _)| exige.is_empty() || d.join(exige).exists()).or(trouves.first()).cloned()
 }
 
+/// Vrai si Strata est là et sait préparer un modèle.
+pub fn strata_utilisable(strata: Option<&Path>) -> bool {
+    strata.is_some_and(|s| installation_strata(s, "").is_some())
+}
+
+/// Le dossier des réglages de Strata, d'après un dossier montré par la personne (le sien, ou l'un de ceux qu'il contient).
+pub fn reconnaitre(montre: &Path) -> Option<PathBuf> {
+    montre
+        .ancestors()
+        .take(3)
+        .find_map(crate::config::strata_officiel_dans)
+        .or_else(|| [montre.to_path_buf(), montre.join("terminal")].into_iter().find(|d| strata_utilisable(Some(d))))
+}
+
 /// Le dossier où Strata garde ses modèles, d'après les mêmes règles que lui : le dernier choisi dans le terminal ou dans
 /// l'application, sinon « Documents\\Strata » s'il contient des modèles, sinon « Strata-data » à côté de l'installation.
 /// Jamais `<réglages>\\models` : Strata le vide de lui-même vers ce dossier-ci pendant une installation.
@@ -462,6 +476,8 @@ fn preparer(m: &Modele, strata: &Path, port: u64, lieu: &Path, arret: &AtomicBoo
         .stderr(Stdio::null());
     let officiel = strata_officiel(strata, &dossier, &hote);
     if officiel {
+        // au premier modèle, le dossier des réglages n'existe pas encore
+        std::fs::create_dir_all(strata).map_err(|e| e.to_string())?;
         // les mêmes réglages que « strata launch » : rien n'est compilé, le moteur du modèle est pris par Strata
         c.env("STRATA_CONTROL_INSTALL", "1")
             .env("STRATA_INSTALL_DIR", strata)
@@ -725,7 +741,7 @@ mod essais {
     #[ignore]
     fn installation_reelle() {
         let strata = PathBuf::from(std::env::var("ATELIER_ESSAI_STRATA").unwrap());
-        let m = &lire_liste(include_str!("../catalogue.json"))[0];
+        let m = &lire_liste(include_str!("../catalogue.json")).into_iter().find(|m| std::env::var("ATELIER_ESSAI_MODELE").map_or(true, |id| m.id == id)).unwrap();
         println!("machine : {:?}", mesurer(Some(&strata)));
         println!("empêchement : {:?}", empechement(m, Some(&strata), &mesurer(Some(&strata))));
         let arret = AtomicBool::new(false);

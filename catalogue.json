@@ -105,6 +105,55 @@
    ],
    "reglage": "strata-nemochonk-custom-nemochonk-nc.json",
    "nom_affiche": "NemoChonk Nano 95B non censuré"
+  },
+  {
+   "id": "muse-glimmer-15-30b-nc-iq4xs",
+   "nom": "Muse-Glimmer 1.5 30B non censuré",
+   "note": "Muse-Glimmer 1.5 30B de Meta, version non censurée de Kujirachan, taille UD-IQ4_XS. Code, outils et lecture d'images. Carte graphique de 16 Go ou plus (24 Go conseillés), Strata 0.2.40 ou plus récent.",
+   "vram_go": 16,
+   "ram_go": 16,
+   "strata_min": "0.2.40",
+   "exige": "strata_control/glimmer_family.py",
+   "dossier": "glimmer-non-censure",
+   "fichiers": [
+    {
+     "nom": "Muse-Glimmer-1.5-30B-CHiPS-Abliterated-UD-IQ4_XS.gguf",
+     "url": "https://huggingface.co/Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF/resolve/aabba3b4719fd57174013a62edaf77c0accb6708/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-UD-IQ4_XS.gguf",
+     "octets": 15678766368,
+     "sha256": "fba4cde418354a15f7262489bec85e0cd5adc3b24093dc21a55031f3f5d910da"
+    },
+    {
+     "nom": "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+     "url": "https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF/resolve/50d3ef7c9a9df569ab7ada95cb9bd816bb9279e1/mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+     "octets": 2055298080,
+     "sha256": "8934867026bc5c3a34ae42a2fc56b122c30c4e3e8c6724c3ec5ab598371dc107"
+    },
+    {
+     "nom": "dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf",
+     "url": "https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF/resolve/50d3ef7c9a9df569ab7ada95cb9bd816bb9279e1/dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf",
+     "octets": 1645665280,
+     "sha256": "c3e5501f312c505bd77debe4094e45a192aa7b06ec0d7e3a7a3ce0492b15d076"
+    }
+   ],
+   "installation": [
+    "--family",
+    "glimmer",
+    "--model",
+    "UD-IQ4_XS",
+    "--gguf-dir",
+    "{dossier}\\Muse-Glimmer-1.5-30B-CHiPS-Abliterated-UD-IQ4_XS.gguf",
+    "--context",
+    "131072",
+    "--port",
+    "8181",
+    "--host",
+    "127.0.0.1",
+    "--no-browser",
+    "--no-start",
+    "--yes"
+   ],
+   "reglage": "strata-glimmer-ud-iq4_xs.json",
+   "nom_affiche": "Muse-Glimmer 1.5 30B non censuré"
   }
  ]
 }

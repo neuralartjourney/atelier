@@ -19,13 +19,14 @@ anything that writes a file, runs a command or goes on the web asks for your app
 - **Go back, switch model.** "↶ go back here" under any of your messages (or `/rembobiner`) takes the
   conversation back to just before it and puts it in the input box again; the full version stays in the list. The
   model list at the bottom (or `/modele`) switches to another model Strata has installed, keeping the conversation.
-- **Download a model in one click.** At the bottom of that same list, "See the models to download" reads the list
-  of suggested models (the `catalogue.json` file of this repository). A click on one downloads it from its author
+- **Download a model in one click.** In that same list, "Download a model…" opens a window with the suggested models
+  (the `catalogue.json` file of this repository). A click on one downloads it from its author
   (the download resumes after a cut), checks the checksum of every file, then has Strata prepare it: it then shows
   up among the installed models. A model too large for the graphics card, the memory or the disk, or one that needs
-  a newer Strata, is greyed out with the reason. Strata must already be installed; nothing is asked from the
-  network without that click. Models go to the folder where Strata keeps its own; "Change folder…", in the same
-  place, picks another one for the next downloads (setting `models_dir`).
+  a newer Strata, says why it cannot be installed. Strata must already be installed, even without any model; if it is
+  not found, the window lets you show its folder. Nothing is asked from the network without that click. Models go to
+  the folder where Strata keeps its own; "Change folder…", in the same place, picks another one for the next
+  downloads (setting `models_dir`).
   A right-click on a conversation in the list (or `/supprimer`) moves it to Atelier's bin (`.atelier\corbeille`),
   from where it can be put back.
 - **In your language.** The interface follows the language of Windows: English, French, Spanish, Portuguese,
@@ -90,7 +91,11 @@ Explain what you do in simple words, in my language.
   [CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata](https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata)
   in size Compact (about 41 GB to download with its companion files). It needs **Strata 0.2.36.1 or later** and only
   exists in the `.strata` format. On a 24 GB card with 64 GB of memory: loaded in about a minute, 65 to 75 tokens
-  per second, tool calls and image reading. Models are not part of this
+  per second, tool calls and image reading. A third, lighter one:
+  [Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF](https://huggingface.co/Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF)
+  in size UD-IQ4_XS (about 18 GB to download with its companion files). It needs **Strata 0.2.40 or later**. On the
+  same card: loaded in about 25 seconds, 60 to 80 tokens per second, tool calls and image reading (with Atelier 0.3.8
+  or later). Models are not part of this
   repository: they belong to their authors and are downloaded from them, under their own licenses.
 
 ### By hand

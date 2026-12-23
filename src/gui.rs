@@ -52,8 +52,10 @@ enum Action {
     Dictee,
     /// Le bouton de mise à jour : chercher la dernière version, puis l'installer.
     MiseAJour,
-    /// Lire la liste des modèles à télécharger.
+    /// Ouvrir la fenêtre des modèles à télécharger, et en lire la liste.
     Catalogue,
+    /// Montrer où est Strata, quand Atelier ne l'a pas trouvé.
+    TrouverStrata,
     /// Télécharger et installer ce modèle de la liste.
     InstallerModele(String),
     ArreterInstallation,
@@ -89,6 +91,7 @@ pub struct Fenetre {
     navigateur: crate::navigateur::Volet,
     /// Les modèles à télécharger, et l'installation en cours.
     catalogue: Arc<Mutex<crate::catalogue::Suivi>>,
+    fenetre_modeles: bool,
     /// Les listes de gauche, relues sur le disque par un fil à part (avec le dossier qu'elles concernent).
     listes_recues: Arc<Mutex<Option<Listes>>>,
     lecture_en_cours: Arc<std::sync::atomic::AtomicBool>,
@@ -674,6 +677,7 @@ impl Fenetre {
             maj_cherchee: false,
             navigateur: Default::default(),
             catalogue: Default::default(),
+            fenetre_modeles: false,
             listes_recues: Default::default(),
             lecture_en_cours: Default::default(),
             nb_blocs: 0,
@@ -1458,7 +1462,7 @@ impl Fenetre {
                             }
                         });
                         // le modèle : changer en gardant la conversation (la liste n'est lue que quand on l'ouvre)
-                        egui::ComboBox::from_id_salt("modele").selected_text(petit(&self.app.cfg.nom_affiche, TEXTE)).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt("modele").height(420.0).selected_text(petit(&self.app.cfg.nom_affiche, TEXTE)).show_ui(ui, |ui| {
                             let liste = crate::config::modeles_disponibles(&self.app.cfg);
                             if liste.is_empty() {
                                 ui.label(petit(t!("aucun autre modèle trouvé"), SOMBRE));
@@ -1469,6 +1473,10 @@ impl Fenetre {
                                 if ui.selectable_label(actuel, nom).clicked() && !actuel {
                                     actions.push(Action::Commande(format!("/modele {}", chemin.display())));
                                 }
+                            }
+                            // un clic referme ce menu : la liste des modèles à télécharger a donc sa propre fenêtre
+                            if ui.button(t!("⬇  Télécharger un modèle…")).clicked() {
+                                actions.push(Action::Catalogue);
                             }
                             // les modèles de LM Studio et d'Ollama : cherchés seulement quand on clique
                             ui.separator();
@@ -1482,54 +1490,103 @@ impl Fenetre {
                             if ui.button(t!("Chercher les modèles de LM Studio et d'Ollama")).clicked() {
                                 actions.push(Action::Commande("/externe".to_string()));
                             }
-                            // les modèles à télécharger : la liste n'est demandée à GitHub que sur un clic
-                            ui.separator();
-                            ui.label(petit(t!("À télécharger"), SOMBRE));
-                            let strata = crate::config::dossier_strata(&self.app.cfg);
-                            let s = self.catalogue.lock().unwrap();
-                            if let Some(d) = strata.as_deref().map(crate::catalogue::dossier_des_modeles) {
-                                ui.add(egui::Label::new(petit(t!("Rangés dans {dossier}", dossier = d.display()), SOMBRE)).wrap());
-                                ui.horizontal(|ui| {
-                                    let aide = t!("Où ranger les prochains modèles téléchargés. Ceux qui sont déjà installés ne bougent pas.");
-                                    if ui.add_enabled(s.travail.is_none(), egui::Button::new(t!("Changer de dossier…"))).on_hover_text(aide).clicked() {
-                                        actions.push(Action::DossierModeles(true));
-                                    }
-                                    if crate::config::dossier_telechargement().is_some()
-                                        && ui.add_enabled(s.travail.is_none(), egui::Button::new(t!("Dossier de Strata"))).on_hover_text(t!("Revenir au dossier où Strata garde ses modèles.")).clicked()
-                                    {
-                                        actions.push(Action::DossierModeles(false));
-                                    }
-                                });
-                            }
-                            for m in s.modeles.iter().filter(|m| !crate::catalogue::deja_installe(m, strata.as_deref())) {
-                                let titre = t!("⬇  {nom} · {taille} Go", nom = m.nom, taille = (m.octets() as f64 / 1_073_741_824.0).round());
-                                match crate::catalogue::empechement(m, strata.as_deref(), &s.machine) {
-                                    Some(raison) => {
-                                        ui.add_enabled(false, egui::SelectableLabel::new(false, titre)).on_disabled_hover_text(&raison);
-                                        ui.add(egui::Label::new(petit(&raison, SOMBRE)).wrap());
-                                    }
-                                    None => {
-                                        let rep = ui.add_enabled(s.travail.is_none(), egui::SelectableLabel::new(false, titre));
-                                        let aide = if m.note.is_empty() { t!("Télécharge ce modèle, vérifie son empreinte et le fait préparer par Strata.").to_string() } else { m.note.clone() };
-                                        if rep.on_hover_text(&aide).on_disabled_hover_text(t!("Une installation est déjà en cours.")).clicked() {
-                                            actions.push(Action::InstallerModele(m.id.clone()));
-                                        }
-                                    }
-                                }
-                            }
-                            if s.lecture {
-                                ui.label(petit(t!("Lecture de la liste…"), SOMBRE));
-                            } else if s.lue && s.modeles.iter().all(|m| crate::catalogue::deja_installe(m, strata.as_deref())) {
-                                ui.label(petit(t!("Tous les modèles proposés sont installés."), SOMBRE));
-                            } else if !s.lue && ui.button(t!("Voir les modèles à télécharger")).clicked() {
-                                actions.push(Action::Catalogue);
-                            }
                         });
                     });
                 });
                 ui.add_space(6.0);
             });
         });
+    }
+
+    /// La fenêtre des modèles à télécharger : tout y reste visible (lecture, erreur, raison d'un refus, avancement).
+    fn fenetre_des_modeles(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        if !self.fenetre_modeles {
+            return;
+        }
+        let strata = crate::config::dossier_strata(&self.app.cfg);
+        let trouve = crate::catalogue::strata_utilisable(strata.as_deref());
+        let s = self.catalogue.lock().unwrap();
+        let mut ouverte = true;
+        let ecran = ctx.screen_rect();
+        let large = (ecran.width() - 80.0).clamp(300.0, 600.0);
+        egui::Window::new(t!("Modèles à télécharger")).open(&mut ouverte).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_width(large);
+            if !trouve {
+                ui.add(egui::Label::new(RichText::new(t!("Strata n'a pas été trouvé. C'est le moteur qui fait tourner les modèles : installez-le, ou montrez où il est.")).color(JAUNE)).wrap());
+                ui.horizontal(|ui| {
+                    if ui.button(t!("Montrer le dossier de Strata…")).clicked() {
+                        actions.push(Action::TrouverStrata);
+                    }
+                    ui.hyperlink_to(t!("Page de Strata"), "https://github.com/Niko1221/Strata");
+                });
+                ui.separator();
+            } else if let Some(d) = strata.as_deref().map(crate::catalogue::dossier_des_modeles) {
+                ui.add(egui::Label::new(petit(t!("Rangés dans {dossier}", dossier = d.display()), GRIS)).wrap());
+                ui.horizontal(|ui| {
+                    let aide = t!("Où ranger les prochains modèles téléchargés. Ceux qui sont déjà installés ne bougent pas.");
+                    if ui.add_enabled(s.travail.is_none(), egui::Button::new(t!("Changer de dossier…"))).on_hover_text(aide).clicked() {
+                        actions.push(Action::DossierModeles(true));
+                    }
+                    if crate::config::dossier_telechargement().is_some()
+                        && ui.add_enabled(s.travail.is_none(), egui::Button::new(t!("Dossier de Strata"))).on_hover_text(t!("Revenir au dossier où Strata garde ses modèles.")).clicked()
+                    {
+                        actions.push(Action::DossierModeles(false));
+                    }
+                });
+                ui.separator();
+            }
+            if s.lecture {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(t!("Lecture de la liste…"));
+                });
+            }
+            if !s.ligne.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&s.ligne).color(if s.erreur { ROUGE } else { TEXTE })).wrap());
+                if s.travail.is_some() && ui.button(t!("✕  Arrêter le téléchargement")).clicked() {
+                    actions.push(Action::ArreterInstallation);
+                }
+            }
+            if !s.lue && !s.lecture && ui.button(t!("Réessayer")).clicked() {
+                actions.push(Action::Catalogue);
+            }
+            if s.lue && s.modeles.is_empty() {
+                ui.label(t!("Aucun modèle n'est proposé pour le moment."));
+            }
+            egui::ScrollArea::vertical().max_height((ecran.height() - 260.0).max(160.0)).show(ui, |ui| {
+                for m in &s.modeles {
+                    egui::Frame::new().fill(CARTE).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(&m.nom).size(15.0).color(TEXTE).strong());
+                        if !m.note.is_empty() {
+                            ui.add(egui::Label::new(petit(&m.note, GRIS)).wrap());
+                        }
+                        ui.add_space(4.0);
+                        if let Some(reglage) = strata.as_deref().filter(|_| crate::catalogue::deja_installe(m, strata.as_deref())).map(|d| d.join(&m.reglage)) {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(t!("Installé")).color(ACCENT));
+                                if reglage != self.app.cfg.strata_config && ui.button(t!("Utiliser ce modèle")).clicked() {
+                                    actions.push(Action::Commande(format!("/modele {}", reglage.display())));
+                                }
+                            });
+                        } else if let Some(raison) = crate::catalogue::empechement(m, strata.as_deref(), &s.machine) {
+                            ui.add(egui::Label::new(RichText::new(raison).color(JAUNE)).wrap());
+                        } else {
+                            let titre = t!("⬇  Télécharger et installer · {taille} Go", taille = (m.octets() as f64 / 1_073_741_824.0).round());
+                            // pendant une lecture, la mesure de la machine n'est pas encore là
+                            let libre = s.travail.is_none() && !s.lecture;
+                            let rep = ui.add_enabled(libre, egui::Button::new(RichText::new(titre).color(Color32::from_rgb(16, 30, 26))).fill(ACCENT)).on_hover_text(t!("Télécharge ce modèle, vérifie son empreinte et le fait préparer par Strata."));
+                            if rep.on_disabled_hover_text(t!("Une installation est déjà en cours.")).clicked() {
+                                actions.push(Action::InstallerModele(m.id.clone()));
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+            });
+        });
+        drop(s);
+        self.fenetre_modeles = ouverte;
     }
 
     // -------------------------------------------------------------------------------------- actions
@@ -1647,7 +1704,22 @@ impl Fenetre {
                     }
                 }
             }
+            Action::TrouverStrata => {
+                let Some(d) = rfd::FileDialog::new().set_title(t!("Dossier de Strata")).pick_folder() else { return };
+                match crate::catalogue::reconnaitre(&d) {
+                    Some(strata) => {
+                        crate::config::retenir_dossier_strata(&strata);
+                        self.appliquer(ctx, Action::Catalogue);
+                    }
+                    None => {
+                        let mut s = self.catalogue.lock().unwrap();
+                        s.erreur = true;
+                        s.ligne = t!("Ce dossier ne contient pas Strata : choisissez celui où il est installé.").to_string();
+                    }
+                }
+            }
             Action::Catalogue => {
+                self.fenetre_modeles = true;
                 let ctx = ctx.clone();
                 crate::catalogue::ouvrir(self.catalogue.clone(), crate::config::dossier_strata(&self.app.cfg), move || ctx.request_repaint());
             }
@@ -1955,6 +2027,8 @@ impl eframe::App for Fenetre {
                 self.fermeture = 0;
             } else if liste_ouverte {
                 // la liste déroulante se ferme d'elle-même
+            } else if self.fenetre_modeles {
+                self.fenetre_modeles = false;
             } else if self.recherche.is_some() {
                 self.recherche = None;
                 self.focus_voulu = true;
@@ -1972,7 +2046,7 @@ impl eframe::App for Fenetre {
         self.navigateur.servir(ctx, cadre);
         if self.navigateur.ouvert {
             // la page est une fenêtre de Windows posée par-dessus : elle s'efface devant une liste ou une question
-            let cachee = ctx.memory(|m| m.any_popup_open()) || self.fermeture == 1 || ctx.input(|i| !i.raw.hovered_files.is_empty());
+            let cachee = ctx.memory(|m| m.any_popup_open()) || self.fermeture == 1 || self.fenetre_modeles || ctx.input(|i| !i.raw.hovered_files.is_empty());
             let max = (ctx.screen_rect().width() - 640.0).max(320.0);
             egui::SidePanel::right("navigateur").frame(egui::Frame::new().fill(FOND_COTE).inner_margin(egui::Margin::symmetric(6, 0))).resizable(true).default_width(max.min(620.0)).width_range(300.0..=max).show(ctx, |ui| self.navigateur.dessiner(ui, cadre, cachee));
         } else {
@@ -2046,6 +2120,7 @@ impl eframe::App for Fenetre {
         egui::CentralPanel::default().frame(centre).show(ctx, |ui| {
             self.discussion(ui, &mut actions);
         });
+        self.fenetre_des_modeles(ctx, &mut actions);
 
         for a in actions {
             self.appliquer(ctx, a);
@@ -2165,6 +2240,80 @@ mod essais {
             }
             assert!((avant - depart.1).abs() < 3.0, "{nom} : le bas est retrouvé ({avant} au lieu de {})", depart.1);
         }
+    }
+
+    /// Le centre du premier texte dessiné qui contient `voulu`.
+    fn ou(formes: &[egui::epaint::ClippedShape], voulu: &str) -> Option<egui::Pos2> {
+        fn dans(f: &egui::Shape, voulu: &str) -> Option<egui::Pos2> {
+            match f {
+                egui::Shape::Text(t) if t.galley.text().contains(voulu) => Some(t.visual_bounding_rect().center()),
+                egui::Shape::Vec(l) => l.iter().find_map(|f| dans(f, voulu)),
+                _ => None,
+            }
+        }
+        formes.iter().find_map(|f| dans(&f.shape, voulu).filter(|p| f.clip_rect.contains(*p)))
+    }
+
+    /// Ce qu'ont vécu des testeurs : cliquer refermait le menu, et plus rien ne se voyait.
+    #[test]
+    fn le_clic_sur_telecharger_un_modele_ouvre_une_fenetre_qui_reste() {
+        let ctx = egui::Context::default();
+        polices(&ctx);
+        style(&ctx);
+        let mut app = App::nouvelle(crate::config::Config::defaut(PathBuf::from(".")));
+        app.cfg.nom_affiche = "modele-en-service".into();
+        let mut fenetre = fenetre_d_essai(app);
+        let mut t = 0.0;
+        let mut dessiner = |fenetre: &mut Fenetre, clic: Option<egui::Pos2>| {
+            let mut formes = Vec::new();
+            let mut recues = Vec::new();
+            for appui in [Some(true), Some(false), None, None, None] {
+                let mut entree = image(&mut t, 0.0);
+                if let Some(p) = clic {
+                    entree.events = vec![egui::Event::PointerMoved(p)];
+                    if let Some(pressed) = appui {
+                        entree.events.push(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+                    }
+                }
+                let sortie = ctx.run(entree, |ctx| {
+                    egui::TopBottomPanel::bottom("bas").show(ctx, |ui| fenetre.bas(ui, &mut recues));
+                    fenetre.fenetre_des_modeles(ctx, &mut recues);
+                });
+                formes = sortie.shapes;
+            }
+            (formes, recues)
+        };
+        let (f, _) = dessiner(&mut fenetre, None);
+        let (f, _) = dessiner(&mut fenetre, ou(&f, "modele-en-service"));
+        let bouton = ou(&f, t!("⬇  Télécharger un modèle…")).expect("le bouton est visible sans faire défiler le menu");
+        let (_, recues) = dessiner(&mut fenetre, Some(bouton));
+        assert!(recues.iter().any(|a| matches!(a, Action::Catalogue)), "le clic est reçu");
+        // la même suite que l'action, sans le réseau
+        fenetre.fenetre_modeles = true;
+        fenetre.catalogue.lock().unwrap().lecture = true;
+        let (f, _) = dessiner(&mut fenetre, None);
+        assert!(ou(&f, t!("Lecture de la liste…")).is_some(), "la lecture se voit");
+        {
+            let mut s = fenetre.catalogue.lock().unwrap();
+            s.lecture = false;
+            s.lue = true;
+            s.modeles = crate::catalogue::lire_liste(include_str!("../catalogue.json"));
+        }
+        let (f, _) = dessiner(&mut fenetre, None);
+        let nom = fenetre.catalogue.lock().unwrap().modeles[0].nom.clone();
+        assert!(ou(&f, &nom).is_some(), "le modèle est affiché");
+        // un clic dans la fenêtre ne la referme pas
+        let (f, _) = dessiner(&mut fenetre, ou(&f, &nom));
+        assert!(fenetre.fenetre_modeles && ou(&f, &nom).is_some());
+        // une panne se voit, avec de quoi recommencer
+        {
+            let mut s = fenetre.catalogue.lock().unwrap();
+            (s.lue, s.erreur, s.ligne) = (false, true, "GitHub en panne".into());
+        }
+        let (f, _) = dessiner(&mut fenetre, None);
+        assert!(ou(&f, "GitHub en panne").is_some());
+        let (_, recues) = dessiner(&mut fenetre, ou(&f, t!("Réessayer")));
+        assert!(recues.iter().any(|a| matches!(a, Action::Catalogue)));
     }
 
     #[test]

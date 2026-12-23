@@ -21,13 +21,14 @@ d'abord votre accord.
 - **Revenir en arrière, changer de modèle.** « ↶ revenir ici » sous un de vos messages (ou `/rembobiner`) ramène la
   conversation juste avant lui et le remet dans la zone de saisie ; la version complète reste dans la liste. La
   liste des modèles en bas (ou `/modele`) passe à un autre modèle installé dans Strata, en gardant la conversation.
-- **Télécharger un modèle en un clic.** Au bas de cette même liste, « Voir les modèles à télécharger » lit la liste
-  des modèles conseillés (le fichier `catalogue.json` de ce dépôt). Un clic sur l'un d'eux le télécharge chez son
+- **Télécharger un modèle en un clic.** Dans cette même liste, « Télécharger un modèle… » ouvre une fenêtre avec les
+  modèles conseillés (le fichier `catalogue.json` de ce dépôt). Un clic sur l'un d'eux le télécharge chez son
   auteur (le téléchargement reprend après une coupure), vérifie l'empreinte de chaque fichier, puis le fait préparer
   par Strata : il apparaît ensuite parmi les modèles installés. Un modèle trop gros pour la carte graphique, la
-  mémoire vive ou le disque, ou qui demande un Strata plus récent, est grisé avec la raison. Il faut Strata déjà
-  installé ; rien n'est demandé au réseau sans ce clic. Les modèles vont dans le dossier où Strata garde les siens ;
-  « Changer de dossier… », au même endroit, en choisit un autre pour les prochains (réglage `models_dir`).
+  mémoire vive ou le disque, ou qui demande un Strata plus récent, dit pourquoi il ne peut pas être installé. Il faut
+  Strata déjà installé, même sans aucun modèle ; s'il n'est pas trouvé, la fenêtre permet de montrer son dossier. Rien
+  n'est demandé au réseau sans ce clic. Les modèles vont dans le dossier où Strata garde les siens ; « Changer de
+  dossier… », au même endroit, en choisit un autre pour les prochains (réglage `models_dir`).
   Un clic droit sur une conversation de la liste (ou `/supprimer`) la met à la corbeille d'Atelier
   (`.atelier\corbeille`), d'où on peut la remettre.
 - **Dans votre langue.** L'interface suit la langue de Windows : français, anglais, espagnol, portugais, italien,
@@ -96,8 +97,12 @@ change quelque chose avant de réessayer. Explique ce que tu fais avec des mots 
   [CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata](https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata)
   en taille Compact (environ 41 Go à télécharger avec ses fichiers d'accompagnement). Il demande
   **Strata 0.2.36.1 ou plus récent** et n'existe qu'au format `.strata`. Sur une carte de 24 Go avec 64 Go de
-  mémoire vive : chargé en une minute environ, 65 à 75 jetons par seconde, appels d'outils et lecture d'images. Les
-  modèles ne sont pas dans ce dépôt : ils appartiennent à leurs auteurs et se téléchargent chez eux, sous leur
+  mémoire vive : chargé en une minute environ, 65 à 75 jetons par seconde, appels d'outils et lecture d'images.
+  Un troisième, plus léger :
+  [Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF](https://huggingface.co/Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF)
+  en taille UD-IQ4_XS (environ 18 Go à télécharger avec ses fichiers d'accompagnement). Il demande **Strata 0.2.40 ou
+  plus récent**. Sur la même carte : chargé en 25 secondes environ, 60 à 80 jetons par seconde, appels d'outils et
+  lecture d'images (avec Atelier 0.3.8 ou plus récent). Les modèles ne sont pas dans ce dépôt : ils appartiennent à leurs auteurs et se téléchargent chez eux, sous leur
   propre licence.
 
 ### À la main
