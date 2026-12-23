@@ -210,6 +210,8 @@
  "{age} · {n} messages · clic droit pour la supprimer": "",
  "Mettre à la corbeille": "",
  "Autres dossiers": "",
+ "Lancer le moteur à l'ouverture": "",
+ "Coché : le modèle se charge dès qu'Atelier s'ouvre. Décoché : rien ne se charge tant que vous ne cliquez pas sur « Lancer le moteur ».": "",
  "Arrêter le moteur": "",
  "Lancer le moteur": "",
  "{modele} · moteur": "",

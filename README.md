@@ -13,7 +13,7 @@ anything that writes a file, runs a command or goes on the web asks for your app
 - **Local.** The model runs on your machine; your conversations stay on your disk. Nothing goes out, except when
   the model asks to read a web page and you say yes, or when you browse in the built-in browser.
 - **Self-contained.** When it opens, Atelier starts the model engine by itself; when it closes, it stops the
-  engine and gives the graphics card back.
+  engine and gives the graphics card back. A tick box, bottom left, lets you not start it on opening.
 - **Under your control.** Reading is free; writing, running a command or going on the web needs your approval.
   The previous content of a file is kept before every change, and `/annuler` puts it back.
 - **Go back, switch model.** "↶ go back here" under any of your messages (or `/rembobiner`) takes the

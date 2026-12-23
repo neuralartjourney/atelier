@@ -60,6 +60,8 @@ enum Action {
     InstallerModele(String),
     ArreterInstallation,
     MettreStrataAJour,
+    /// Lancer le moteur, ou non, à l'ouverture d'Atelier.
+    MoteurAuto(bool),
     /// Où ranger les modèles téléchargés : vrai pour choisir, faux pour revenir au dossier de Strata.
     DossierModeles(bool),
     /// Ouvrir ou fermer le volet du navigateur.
@@ -841,13 +843,13 @@ impl Fenetre {
         }
         {
             // l'installation d'un modèle : son avancement, ou son dernier message
-            let (ligne, en_cours, erreur) = {
+            let (ligne, arretable, erreur) = {
                 let s = self.catalogue.lock().unwrap();
-                (s.ligne.clone(), s.travail.is_some(), s.erreur)
+                (s.ligne.clone(), s.travail.is_some() && !s.maj_strata, s.erreur)
             };
             if !ligne.is_empty() {
                 ui.add(egui::Label::new(petit(&ligne, if erreur { ROUGE } else { GRIS })).wrap());
-                if en_cours && ui.add(egui::Button::new(petit(t!("✕  Arrêter le téléchargement"), GRIS)).frame(false)).clicked() {
+                if arretable && ui.add(egui::Button::new(petit(t!("✕  Arrêter le téléchargement"), GRIS)).frame(false)).clicked() {
                     actions.push(Action::ArreterInstallation);
                 }
             }
@@ -857,7 +859,9 @@ impl Fenetre {
             actions.push(Action::Commande("/nouveau".to_string()));
         }
         let ouverte = self.app.ouverte.lock().unwrap().clone();
-        let bas = 96.0;
+        // un programme extérieur (LM Studio...) n'est pas lancé par Atelier : pas de coche
+        let coche = self.app.cfg.externe.is_none();
+        let bas = if coche { 122.0 } else { 96.0 };
         egui::ScrollArea::vertical().id_salt("conversations").auto_shrink([false, false]).max_height((ui.available_height() - bas).max(80.0)).show(ui, |ui| {
             titre_section(ui, &nom_court(&self.app.cfg.cwd));
             if self.conversations.is_empty() {
@@ -895,6 +899,16 @@ impl Fenetre {
         // tout en bas : le moteur
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(8.0);
+            if coche {
+                let mut auto = self.app.cfg.moteur_auto;
+                // sans bord, la case vide ne se verrait pas sur ce fond
+                ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, SOMBRE);
+                let rep = ui.checkbox(&mut auto, petit(t!("Lancer le moteur à l'ouverture"), GRIS));
+                ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                if rep.on_hover_text(t!("Coché : le modèle se charge dès qu'Atelier s'ouvre. Décoché : rien ne se charge tant que vous ne cliquez pas sur « Lancer le moteur ».")).changed() {
+                    actions.push(Action::MoteurAuto(auto));
+                }
+            }
             let (etat, couleur, _) = self.etat_moteur();
             ui.horizontal(|ui| {
                 if self.app.pret() || self.app.en_demarrage() {
@@ -1842,6 +1856,11 @@ impl Fenetre {
                     crate::catalogue::lancer(self.catalogue.clone(), &id, strata, port, move || ctx.request_repaint());
                 }
             }
+            Action::MoteurAuto(oui) => {
+                // vaut pour la prochaine ouverture : le moteur en marche n'est ni arrêté ni lancé
+                self.app.cfg.moteur_auto = oui;
+                crate::config::retenir_moteur_auto(oui);
+            }
             Action::MettreStrataAJour => {
                 if let Some(strata) = crate::config::dossier_strata(&self.app.cfg) {
                     let ctx = ctx.clone();
@@ -2384,6 +2403,40 @@ mod essais {
     }
 
     /// Ce qu'ont vécu des testeurs : cliquer refermait le menu, et plus rien ne se voyait.
+    /// La coche du bas à gauche : un clic la décoche, et le choix est relu à l'ouverture suivante.
+    /// À lancer seul, avec un ATELIER_HOME d'essai : les autres essais changent ce dossier.
+    #[test]
+    #[ignore]
+    fn la_coche_du_moteur_est_retenue() {
+        let ctx = egui::Context::default();
+        polices(&ctx);
+        style(&ctx);
+        let charger = || crate::config::Config::charger(PathBuf::from("."), None);
+        assert!(charger().moteur_auto, "coché tant que rien n'est choisi");
+        let mut fenetre = fenetre_d_essai(App::nouvelle(charger()));
+        let mut t = 0.0;
+        for attendu in [false, true] {
+            let mut place = None;
+            for appui in [None, None, Some(true), Some(false), None] {
+                let mut entree = image(&mut t, 0.0);
+                if let (Some(p), Some(pressed)) = (place, appui) {
+                    entree.events = vec![egui::Event::PointerMoved(p), egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
+                }
+                let mut recues = Vec::new();
+                let sortie = ctx.run(entree, |ctx| {
+                    egui::SidePanel::left("gauche").exact_width(270.0).show(ctx, |ui| fenetre.panneau_gauche(ui, &mut recues));
+                });
+                place = ou(&sortie.shapes, t!("Lancer le moteur à l'ouverture"));
+                assert!(place.is_some());
+                for a in recues {
+                    fenetre.appliquer(&ctx, a);
+                }
+            }
+            assert_eq!(fenetre.app.cfg.moteur_auto, attendu);
+            assert_eq!(charger().moteur_auto, attendu, "relu à l'ouverture suivante");
+        }
+    }
+
     #[test]
     fn le_clic_sur_telecharger_un_modele_ouvre_une_fenetre_qui_reste() {
         let ctx = egui::Context::default();

@@ -750,5 +750,7 @@
  "Mise à jour de Strata…": "Updating Strata…",
  "Mise à jour de Strata : {ligne}": "Updating Strata: {ligne}",
  "Strata est à jour ({version}).": "Strata is up to date ({version}).",
- "Strata n'a pas pu être mis à jour : {raison}": "Strata could not be updated: {raison}"
+ "Strata n'a pas pu être mis à jour : {raison}": "Strata could not be updated: {raison}",
+ "Lancer le moteur à l'ouverture": "Start the engine on opening",
+ "Coché : le modèle se charge dès qu'Atelier s'ouvre. Décoché : rien ne se charge tant que vous ne cliquez pas sur « Lancer le moteur ».": "Ticked: the model loads as soon as Atelier opens. Unticked: nothing loads until you click \"Start the engine\"."
 }

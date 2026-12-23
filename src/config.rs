@@ -372,6 +372,13 @@ pub fn retenir_dossier_telechargement(choix: Option<&Path>) {
     });
 }
 
+/// Retient si Atelier lance le moteur à son ouverture (« auto_engine »).
+pub fn retenir_moteur_auto(oui: bool) {
+    modifier_reglages(|o| {
+        o.insert("auto_engine".to_string(), Value::Bool(oui));
+    });
+}
+
 fn retenir_reglage(cle: &str, valeur: &str) {
     modifier_reglages(|o| {
         o.insert(cle.to_string(), Value::String(valeur.to_string()));

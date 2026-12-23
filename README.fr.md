@@ -15,7 +15,7 @@ d'abord votre accord.
 - **Local.** Le modèle tourne chez vous, vos conversations restent sur votre disque. Rien ne sort, sauf quand le
   modèle demande à lire une page web et que vous dites oui, ou quand vous naviguez dans le navigateur intégré.
 - **Autonome.** À l'ouverture, Atelier lance lui-même le moteur du modèle ; à la fermeture, il l'arrête et rend la
-  carte graphique.
+  carte graphique. Une coche, en bas à gauche, permet de ne pas le lancer à l'ouverture.
 - **Sous votre contrôle.** Lire est libre ; écrire, lancer une commande ou aller sur le web demande votre accord.
   Avant chaque écriture l'ancien contenu est gardé, et `/annuler` le remet.
 - **Revenir en arrière, changer de modèle.** « ↶ revenir ici » sous un de vos messages (ou `/rembobiner`) ramène la
