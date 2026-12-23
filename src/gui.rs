@@ -59,6 +59,7 @@ enum Action {
     /// Télécharger et installer ce modèle de la liste.
     InstallerModele(String),
     ArreterInstallation,
+    MettreStrataAJour,
     /// Où ranger les modèles téléchargés : vrai pour choisir, faux pour revenir au dossier de Strata.
     DossierModeles(bool),
     /// Ouvrir ou fermer le volet du navigateur.
@@ -1551,7 +1552,7 @@ impl Fenetre {
             }
             if !s.ligne.is_empty() {
                 ui.add(egui::Label::new(RichText::new(&s.ligne).color(if s.erreur { ROUGE } else { TEXTE })).wrap());
-                if s.travail.is_some() && ui.button(t!("✕  Arrêter le téléchargement")).clicked() {
+                if s.travail.is_some() && !s.maj_strata && ui.button(t!("✕  Arrêter le téléchargement")).clicked() {
                     actions.push(Action::ArreterInstallation);
                 }
             }
@@ -1595,6 +1596,9 @@ impl Fenetre {
                             });
                         } else if let Some(raison) = crate::catalogue::empechement(m, strata.as_deref(), &s.machine) {
                             ui.add(egui::Label::new(RichText::new(raison).color(JAUNE)).wrap());
+                            if crate::catalogue::strata_trop_ancien(m, strata.as_deref()) {
+                                self.bouton_maj_strata(ui, &s, strata.as_deref(), actions);
+                            }
                         } else {
                             let titre = t!("⬇  Télécharger et installer · {taille} Go", taille = (m.octets() as f64 / 1_073_741_824.0).round());
                             // pendant une lecture, la mesure de la machine n'est pas encore là
@@ -1615,6 +1619,7 @@ impl Fenetre {
                 }
                 if !s.officiels_erreur.is_empty() {
                     ui.add(egui::Label::new(RichText::new(&s.officiels_erreur).color(ROUGE)).wrap());
+                    self.bouton_maj_strata(ui, &s, strata.as_deref(), actions);
                 }
                 let choix: Vec<_> = s.officiels.iter().filter(|o| o.repond_a(&cherche) && (!adaptes || o.avis == crate::catalogue::Avis::Convient)).collect();
                 if s.lue && !s.officiels.is_empty() && choix.is_empty() {
@@ -1640,6 +1645,22 @@ impl Fenetre {
         drop(s);
         (self.cherche_modele, self.seulement_adaptes) = (cherche, adaptes);
         self.fenetre_modeles = ouverte;
+    }
+
+    /// Le bouton qui met Strata à jour ; pour un Strata rangé autrement que par son installeur, sa page.
+    fn bouton_maj_strata(&self, ui: &mut egui::Ui, s: &crate::catalogue::Suivi, strata: Option<&Path>, actions: &mut Vec<Action>) {
+        if crate::catalogue::strata_a_mettre_a_jour(strata).is_none() {
+            ui.hyperlink_to(t!("Page de Strata"), "https://github.com/Niko1221/Strata");
+            return;
+        }
+        let moteur = self.app.moteur.is_some();
+        let libre = s.travail.is_none() && !s.lecture && !s.officiels_lecture && !moteur;
+        let titre = RichText::new(t!("Mettre Strata à jour")).color(Color32::from_rgb(16, 30, 26));
+        let rep = ui.add_enabled(libre, egui::Button::new(titre).fill(ACCENT));
+        let rep = rep.on_disabled_hover_text(if moteur { t!("Arrêtez d'abord le moteur.") } else { t!("Un travail est en cours : patientez un instant.") });
+        if rep.on_hover_text(t!("Télécharge la dernière version de Strata et la met à la place de l'ancienne. Vos modèles et vos réglages restent.")).clicked() {
+            actions.push(Action::MettreStrataAJour);
+        }
     }
 
     /// Une taille d'un modèle proposé par Strata : son bouton à droite, son nom et ce qu'il faut en savoir à gauche.
@@ -1819,6 +1840,12 @@ impl Fenetre {
                     let ctx = ctx.clone();
                     let port = crate::config::port_des_modeles(&self.app.cfg);
                     crate::catalogue::lancer(self.catalogue.clone(), &id, strata, port, move || ctx.request_repaint());
+                }
+            }
+            Action::MettreStrataAJour => {
+                if let Some(strata) = crate::config::dossier_strata(&self.app.cfg) {
+                    let ctx = ctx.clone();
+                    crate::catalogue::mettre_strata_a_jour(self.catalogue.clone(), strata, move || ctx.request_repaint());
                 }
             }
             Action::DossierModeles(choisir) => {

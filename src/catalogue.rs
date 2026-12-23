@@ -187,6 +187,8 @@ pub struct Suivi {
     pub machine: Machine,
     /// Le modèle en cours d'installation (son nom).
     pub travail: Option<String>,
+    /// Vrai pendant la mise à jour de Strata, qui ne s'arrête pas en route.
+    pub maj_strata: bool,
     /// L'avancement, ou le dernier message.
     pub ligne: String,
     pub erreur: bool,
@@ -653,21 +655,48 @@ fn installer_par_strata(outil: (PathBuf, PathBuf), args: Vec<String>, strata: &P
     let mut c = Command::new(&hote);
     c.arg(dossier.join("setup.py")).args(args).arg("--data-dir").arg(dossier_donnees(strata)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let officiel = comme_strata(&mut c, strata, &dossier, &hote);
-    let mut enfant = c.spawn().map_err(|e| t!("L'installation de Strata n'a pas pu être lancée : {e}", e = e).to_string())?;
+    let enfant = c.spawn().map_err(|e| t!("L'installation de Strata n'a pas pu être lancée : {e}", e = e).to_string())?;
     // arrêter l'installation, ou fermer Atelier, arrête aussi les programmes qu'elle a lancés
     let _groupe = crate::moteur::job::Job::pour(&enfant);
-    let tube = enfant.stdout.take().ok_or_else(|| "stdout".to_string())?;
+    let (code, l) = suivre(enfant, arret, dire)?;
+    let ecrit = if officiel { strata } else { dossier.as_path() }.join(reglage);
+    if !code.success() || !ecrit.is_file() {
+        // l'erreur dite par Strata si elle est là, sinon ses dernières lignes
+        let fin: Vec<String> = match l.iter().find_map(|x| lire_evenement(x).err()) {
+            Some(e) => vec![e],
+            None => l.iter().rev().take(4).rev().filter_map(|x| lire_evenement(x).ok()).filter(|x| !x.is_empty()).collect(),
+        };
+        return Err(t!("Strata n'a pas pu préparer le modèle : {fin}", fin = fin.join(" · ")));
+    }
+    // le nom lisible, et le réglage rangé avec les autres
+    let mut v: Value = std::fs::read_to_string(&ecrit).ok().and_then(|s| serde_json::from_str(&s).ok()).ok_or_else(|| t!("Le réglage écrit par Strata est illisible.").to_string())?;
+    if !nom.is_empty() {
+        v["display_name"] = Value::String(nom.to_string());
+    }
+    let texte = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+    std::fs::write(strata.join(reglage), texte).map_err(|e| t!("Le réglage du modèle n'a pas pu être écrit : {e}", e = e).to_string())
+}
+
+/// Attend la fin d'un programme en disant ce qu'il écrit ; rend son code et toutes ses lignes, erreurs comprises si on les a demandées.
+fn suivre(mut enfant: std::process::Child, arret: &AtomicBool, dire: &mut dyn FnMut(String)) -> Result<(std::process::ExitStatus, Vec<String>), String> {
     let lignes: Arc<Mutex<Vec<String>>> = Arc::default();
-    let pour_lecture = lignes.clone();
-    let lecture = std::thread::spawn(move || {
-        use std::io::BufRead;
-        for ligne in std::io::BufReader::new(tube).split(b'\n').map_while(Result::ok) {
-            let ligne = String::from_utf8_lossy(&ligne).trim().to_string();
-            if !ligne.is_empty() {
-                pour_lecture.lock().unwrap().push(ligne);
-            }
-        }
-    });
+    let tubes: [Option<Box<dyn std::io::Read + Send>>; 2] = [enfant.stdout.take().map(|t| Box::new(t) as _), enfant.stderr.take().map(|t| Box::new(t) as _)];
+    let lectures: Vec<_> = tubes
+        .into_iter()
+        .flatten()
+        .map(|tube| {
+            let lignes = lignes.clone();
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                for ligne in std::io::BufReader::new(tube).split(b'\n').map_while(Result::ok) {
+                    let ligne = String::from_utf8_lossy(&ligne).trim().to_string();
+                    if !ligne.is_empty() {
+                        lignes.lock().unwrap().push(ligne);
+                    }
+                }
+            })
+        })
+        .collect();
     let mut vues = 0;
     let code = loop {
         if arret.load(Ordering::Relaxed) {
@@ -690,24 +719,90 @@ fn installer_par_strata(outil: (PathBuf, PathBuf), args: Vec<String>, strata: &P
         drop(l);
         std::thread::sleep(Duration::from_millis(300));
     };
-    let _ = lecture.join();
-    let ecrit = if officiel { strata } else { dossier.as_path() }.join(reglage);
-    if !code.success() || !ecrit.is_file() {
-        let l = lignes.lock().unwrap();
-        // l'erreur dite par Strata si elle est là, sinon ses dernières lignes
-        let fin: Vec<String> = match l.iter().find_map(|x| lire_evenement(x).err()) {
-            Some(e) => vec![e],
-            None => l.iter().rev().take(4).rev().filter_map(|x| lire_evenement(x).ok()).filter(|x| !x.is_empty()).collect(),
-        };
-        return Err(t!("Strata n'a pas pu préparer le modèle : {fin}", fin = fin.join(" · ")));
+    for l in lectures {
+        let _ = l.join();
     }
-    // le nom lisible, et le réglage rangé avec les autres
-    let mut v: Value = std::fs::read_to_string(&ecrit).ok().and_then(|s| serde_json::from_str(&s).ok()).ok_or_else(|| t!("Le réglage écrit par Strata est illisible.").to_string())?;
-    if !nom.is_empty() {
-        v["display_name"] = Value::String(nom.to_string());
+    let l = std::mem::take(&mut *lignes.lock().unwrap());
+    Ok((code, l))
+}
+
+/// L'installeur officiel de Strata : il remplace la version que lit Atelier, sans toucher aux modèles ni aux réglages.
+const INSTALLEUR_STRATA: &str = "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; \
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; \
+    try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }; \
+    irm -UseBasicParsing -TimeoutSec 120 https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex";
+
+/// Le dossier d'un Strata posé par son installeur, le seul qu'Atelier sait mettre à jour (« …\\Strata » pour « …\\Strata\\install »).
+pub fn strata_a_mettre_a_jour(strata: Option<&Path>) -> Option<PathBuf> {
+    let strata = strata.filter(|_| cfg!(windows))?;
+    let base = strata.parent()?;
+    (crate::config::strata_officiel_dans(base).as_deref() == Some(strata)).then(|| base.to_path_buf())
+}
+
+/// Vrai si ce Strata est trop ancien pour ce modèle.
+pub fn strata_trop_ancien(m: &Modele, strata: Option<&Path>) -> bool {
+    !m.exige.is_empty() && strata.and_then(|s| installation_strata(s, &m.exige)).is_some_and(|(d, _)| !d.join(&m.exige).exists())
+}
+
+/// Relance l'installeur officiel de Strata dans son dossier. Rend la version installée.
+fn installer_strata(base: &Path, dire: &mut dyn FnMut(String)) -> Result<String, String> {
+    let mut c = Command::new("powershell.exe");
+    c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", INSTALLEUR_STRATA])
+        .env("STRATA_DATA_DIR", base)
+        // la commande « strata » de la personne reste comme elle est
+        .env("STRATA_NO_PATH", "1")
+        // hérité d'un PowerShell 7, ce chemin empêche celui de Windows de trouver ses propres commandes
+        .env_remove("PSModulePath")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    sans_fenetre(&mut c);
+    let enfant = c.spawn().map_err(|e| t!("L'installation de Strata n'a pas pu être lancée : {e}", e = e))?;
+    let (code, l) = suivre(enfant, &AtomicBool::new(false), dire)?;
+    if !code.success() {
+        // la phrase de l'installeur ; à défaut, la première ligne de l'erreur
+        let raison = l.iter().find_map(|x| x.strip_prefix("strata installer:")).or(l.iter().rfind(|x| !x.starts_with(['+', '~'])).map(String::as_str));
+        return Err(t!("Strata n'a pas pu être mis à jour : {raison}", raison = raison.unwrap_or_default().trim()));
     }
-    let texte = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    std::fs::write(strata.join(reglage), texte).map_err(|e| t!("Le réglage du modèle n'a pas pu être écrit : {e}", e = e).to_string())
+    let version = version_strata(&base.join("terminal").join("current"));
+    Ok(version.iter().map(u32::to_string).collect::<Vec<_>>().join("."))
+}
+
+/// Met Strata à jour en arrière-plan, puis relit la liste des modèles avec le nouveau.
+pub fn mettre_strata_a_jour(suivi: Arc<Mutex<Suivi>>, strata: PathBuf, redessiner: impl Fn() + Send + Sync + Clone + 'static) {
+    let Some(base) = strata_a_mettre_a_jour(Some(&strata)) else { return };
+    {
+        let mut s = suivi.lock().unwrap();
+        if s.travail.is_some() {
+            return;
+        }
+        s.travail = Some("Strata".to_string());
+        s.maj_strata = true;
+        s.erreur = false;
+        s.ligne = t!("Mise à jour de Strata…").to_string();
+    }
+    std::thread::spawn(move || {
+        let resultat = installer_strata(&base, &mut |ligne| {
+            suivi.lock().unwrap().ligne = t!("Mise à jour de Strata : {ligne}", ligne = ligne);
+            redessiner();
+        });
+        {
+            let mut s = suivi.lock().unwrap();
+            s.travail = None;
+            s.maj_strata = false;
+            if let Err(e) = &resultat {
+                s.erreur = true;
+                s.ligne = e.clone();
+            } else {
+                s.officiels.clear();
+            }
+        }
+        if let Ok(version) = resultat {
+            ouvrir(suivi.clone(), Some(strata), redessiner.clone());
+            suivi.lock().unwrap().ligne = t!("Strata est à jour ({version}).", version = version);
+        }
+        redessiner();
+    });
 }
 
 /// Télécharge puis prépare un modèle. `dire` reçoit l'avancement, en une ligne.
@@ -911,6 +1006,34 @@ mod essais {
             coupe.store(true, Ordering::Relaxed);
         });
         println!("résultat : {:?}", installer_officiel(o, &strata, 8080, &arret, &mut |l| println!("{l}")));
+    }
+
+    /// Une vraie mise à jour, dans le Strata d'essai de ATELIER_ESSAI_MAJ (…\\Strata\\install), trop ancien pour nos modèles.
+    #[test]
+    #[ignore]
+    fn mise_a_jour_reelle_de_strata() {
+        let strata = PathBuf::from(std::env::var("ATELIER_ESSAI_MAJ").unwrap());
+        let modeles = lire_liste(include_str!("../catalogue.json"));
+        assert!(modeles.iter().any(|m| strata_trop_ancien(m, Some(&strata))), "le Strata d'essai doit être ancien");
+        let suivi = Arc::new(Mutex::new(Suivi::default()));
+        mettre_strata_a_jour(suivi.clone(), strata.clone(), || {});
+        let (debut, mut vue) = (Instant::now(), String::new());
+        while debut.elapsed() < Duration::from_secs(150) {
+            let s = suivi.lock().unwrap();
+            if s.ligne != vue {
+                vue = s.ligne.clone();
+                println!("{vue}");
+            }
+            if s.travail.is_none() && !s.lecture && !s.officiels_lecture {
+                break;
+            }
+            drop(s);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let s = suivi.lock().unwrap();
+        println!("{} modèles, erreur : {} {}", s.officiels.len(), s.erreur, s.officiels_erreur);
+        assert!(!s.erreur && s.officiels.len() > 20);
+        assert!(!modeles.iter().any(|m| strata_trop_ancien(m, Some(&strata))));
     }
 
     #[test]

@@ -24,7 +24,7 @@ d'abord votre accord.
 - **Télécharger un modèle en un clic.** Dans cette même liste, « Télécharger un modèle… » ouvre une fenêtre avec les
   modèles essayés avec Atelier (le fichier `catalogue.json` de ce dépôt), puis tous ceux que votre Strata sait
   installer (plus de 80 tailles avec Strata 0.2.40), avec leur poids, s'ils conviennent à votre PC, et une recherche.
-  Strata télécharge et prépare lui-même ceux de sa liste. Un clic sur un modèle essayé le télécharge chez son
+  Strata télécharge et prépare lui-même ceux de sa liste. S'il est trop ancien pour un modèle, un bouton le met à jour. Un clic sur un modèle essayé le télécharge chez son
   auteur (le téléchargement reprend après une coupure), vérifie l'empreinte de chaque fichier, puis le fait préparer
   par Strata : il apparaît ensuite parmi les modèles installés. Un modèle trop gros pour la carte graphique, la
   mémoire vive ou le disque, ou qui demande un Strata plus récent, dit pourquoi il ne peut pas être installé. Il faut

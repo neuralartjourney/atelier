@@ -742,5 +742,13 @@
  "{taille} Go": "{taille} GB",
  "Il n'y a pas assez de place sur le disque.": "There is not enough room on the disk.",
  "Strata télécharge ce modèle, le vérifie et le prépare.": "Strata downloads this model, checks it and prepares it.",
- "{fichier} : {fait} sur {total} Go ({pc} %)": "{fichier}: {fait} of {total} GB ({pc}%)"
+ "{fichier} : {fait} sur {total} Go ({pc} %)": "{fichier}: {fait} of {total} GB ({pc}%)",
+ "Mettre Strata à jour": "Update Strata",
+ "Arrêtez d'abord le moteur.": "Stop the engine first.",
+ "Un travail est en cours : patientez un instant.": "Something is already running: wait a moment.",
+ "Télécharge la dernière version de Strata et la met à la place de l'ancienne. Vos modèles et vos réglages restent.": "Downloads the latest version of Strata and puts it in place of the old one. Your models and settings are kept.",
+ "Mise à jour de Strata…": "Updating Strata…",
+ "Mise à jour de Strata : {ligne}": "Updating Strata: {ligne}",
+ "Strata est à jour ({version}).": "Strata is up to date ({version}).",
+ "Strata n'a pas pu être mis à jour : {raison}": "Strata could not be updated: {raison}"
 }
