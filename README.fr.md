@@ -22,7 +22,9 @@ d'abord votre accord.
   conversation juste avant lui et le remet dans la zone de saisie ; la version complète reste dans la liste. La
   liste des modèles en bas (ou `/modele`) passe à un autre modèle installé dans Strata, en gardant la conversation.
 - **Télécharger un modèle en un clic.** Dans cette même liste, « Télécharger un modèle… » ouvre une fenêtre avec les
-  modèles conseillés (le fichier `catalogue.json` de ce dépôt). Un clic sur l'un d'eux le télécharge chez son
+  modèles essayés avec Atelier (le fichier `catalogue.json` de ce dépôt), puis tous ceux que votre Strata sait
+  installer (plus de 80 tailles avec Strata 0.2.40), avec leur poids, s'ils conviennent à votre PC, et une recherche.
+  Strata télécharge et prépare lui-même ceux de sa liste. Un clic sur un modèle essayé le télécharge chez son
   auteur (le téléchargement reprend après une coupure), vérifie l'empreinte de chaque fichier, puis le fait préparer
   par Strata : il apparaît ensuite parmi les modèles installés. Un modèle trop gros pour la carte graphique, la
   mémoire vive ou le disque, ou qui demande un Strata plus récent, dit pourquoi il ne peut pas être installé. Il faut

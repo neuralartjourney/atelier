@@ -725,5 +725,22 @@
  "Installé": "Installed",
  "Utiliser ce modèle": "Use this model",
  "⬇  Télécharger et installer · {taille} Go": "⬇  Download and install · {taille} GB",
- "Ce dossier ne contient pas Strata : choisissez celui où il est installé.": "This folder does not contain Strata: pick the one where it is installed."
+ "Ce dossier ne contient pas Strata : choisissez celui où il est installé.": "This folder does not contain Strata: pick the one where it is installed.",
+ "Essayés avec Atelier": "Tried with Atelier",
+ "Chercher un modèle": "Find a model",
+ "Seulement ceux qui conviennent à ce PC": "Only those that suit this PC",
+ "Strata prépare la liste de tous ses modèles (une dizaine de secondes)…": "Strata is preparing the list of all its models (about ten seconds)…",
+ "Strata n'a pas pu donner sa liste de modèles : {e}": "Strata could not give its list of models: {e}",
+ "Aucun modèle de Strata ne correspond.": "No Strata model matches.",
+ "lit les images": "reads images",
+ "non censuré": "uncensored",
+ "convient": "suits this PC",
+ "conseillé pour ce PC": "suggested for this PC",
+ "risque d'être lent": "may be slow",
+ "il faut {besoin} Go libres, il en reste {reste}": "needs {besoin} GB free, {reste} GB left",
+ "⬇  Télécharger": "⬇  Download",
+ "{taille} Go": "{taille} GB",
+ "Il n'y a pas assez de place sur le disque.": "There is not enough room on the disk.",
+ "Strata télécharge ce modèle, le vérifie et le prépare.": "Strata downloads this model, checks it and prepares it.",
+ "{fichier} : {fait} sur {total} Go ({pc} %)": "{fichier}: {fait} of {total} GB ({pc}%)"
 }

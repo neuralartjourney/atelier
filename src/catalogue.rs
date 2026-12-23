@@ -61,12 +61,129 @@ pub struct Machine {
     pub libre: u64,
 }
 
+/// Un modèle que Strata propose lui-même : il sait le télécharger et le préparer seul.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Officiel {
+    pub famille: String,
+    /// Le nom de la famille, tel qu'on le lit.
+    pub titre: String,
+    pub taille: String,
+    /// Le nom de son réglage : « strata-<id>.json ».
+    pub id: String,
+    pub note: String,
+    pub go: f64,
+    pub images: bool,
+    /// Celui que Strata conseille pour cet ordinateur.
+    pub conseille: bool,
+    pub avis: Avis,
+}
+
+/// Ce que Strata pense d'un modèle sur cet ordinateur.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Avis {
+    Convient,
+    Lent,
+    /// La place manque sur le disque : les Go qu'il faut, et ceux qui restent.
+    Disque(f64, f64),
+    #[default]
+    Inconnu,
+}
+
+impl Officiel {
+    pub fn reglage(&self) -> String {
+        format!("strata-{}.json", self.id)
+    }
+
+    pub fn nom(&self) -> String {
+        format!("{} {}", self.titre, self.taille)
+    }
+
+    /// Une version dont les refus ont été retirés par son auteur.
+    pub fn non_censure(&self) -> bool {
+        let t = self.taille.to_lowercase();
+        ["abliterated", "uncensored", "heretic", "derisked"].iter().any(|m| t.contains(m))
+    }
+
+    /// Vrai si chaque mot cherché se trouve dans ce qu'on lit de ce modèle.
+    pub fn repond_a(&self, cherche: &str) -> bool {
+        let texte = format!("{} {} {}", self.nom(), self.note, if self.non_censure() { t!("non censuré") } else { "" }).to_lowercase();
+        cherche.to_lowercase().split_whitespace().all(|m| texte.contains(m))
+    }
+}
+
+/// Demande à Strata la liste de tout ce qu'il sait installer : c'est la sienne, elle suit donc ses mises à jour.
+const LISTER: &str = r#"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from strata_cli.launch.catalog import Catalog
+for r in Catalog().rows():
+    if getattr(r, 'custom', False) or not getattr(r, 'offered', True):
+        continue
+    d = {k: getattr(r, k, None) for k in ('family', 'family_title', 'model', 'id', 'about', 'download_gb', 'images', 'recommended', 'verdict', 'disk_need_gb', 'disk_free_gb')}
+    print(json.dumps(d))
+"#;
+
+/// Lit la réponse de Strata, une ligne par modèle ; le reste de ce qu'il écrit est ignoré.
+fn lire_officiels(sortie: &str) -> Vec<Officiel> {
+    sortie
+        .lines()
+        .filter_map(|l| {
+            let v: Value = serde_json::from_str(l.trim()).ok()?;
+            let nombre = |cle: &str| v.get(cle).and_then(Value::as_f64).unwrap_or(0.0);
+            let vrai = |cle: &str| v.get(cle).and_then(Value::as_bool).unwrap_or(false);
+            let o = Officiel {
+                famille: texte(&v, "family"),
+                titre: texte(&v, "family_title"),
+                taille: texte(&v, "model"),
+                id: texte(&v, "id"),
+                note: texte(&v, "about"),
+                go: nombre("download_gb"),
+                images: vrai("images"),
+                conseille: vrai("recommended"),
+                avis: match texte(&v, "verdict").as_str() {
+                    "fits" => Avis::Convient,
+                    "slower" | "tight" => Avis::Lent,
+                    "disk" => Avis::Disque(nombre("disk_need_gb"), nombre("disk_free_gb")),
+                    _ => Avis::Inconnu,
+                },
+            };
+            (nom_simple(&o.famille) && nom_simple(&o.taille) && nom_simple(&o.id) && !o.titre.is_empty()).then_some(o)
+        })
+        .collect()
+}
+
+/// La version d'un Strata, d'après son programme (vide si elle ne se lit pas).
+fn version_strata(dossier: &Path) -> Vec<u32> {
+    let source = std::fs::read_to_string(dossier.join("strata_cli").join("__init__.py")).unwrap_or_default();
+    let ligne = source.lines().find(|l| l.starts_with("PRODUCT_VERSION")).unwrap_or_default();
+    ligne.split(['"', '\'']).nth(1).unwrap_or_default().split('.').map_while(|n| n.parse().ok()).collect()
+}
+
+fn chercher_officiels(strata: &Path) -> Result<Vec<Officiel>, String> {
+    let (dossier, hote) = strata_le_plus_recent(strata).ok_or_else(|| t!("Strata n'a pas été trouvé sur cet ordinateur : installez-le d'abord.").to_string())?;
+    let mut c = Command::new(&hote);
+    c.args(["-c", LISTER]).arg(&dossier).stdin(Stdio::null()).stderr(Stdio::piped()).stdout(Stdio::piped());
+    comme_strata(&mut c, strata, &dossier, &hote);
+    let sortie = c.output().map_err(|e| e.to_string())?;
+    let liste = lire_officiels(&String::from_utf8_lossy(&sortie.stdout));
+    if liste.is_empty() {
+        let erreur = String::from_utf8_lossy(&sortie.stderr).lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_string();
+        return Err(erreur);
+    }
+    Ok(liste)
+}
+
 /// Où en est la liste, vue de la fenêtre.
 #[derive(Default)]
 pub struct Suivi {
     pub lecture: bool,
     pub lue: bool,
     pub modeles: Vec<Modele>,
+    /// Tous les modèles que Strata propose, le dossier de Strata qui les a donnés, et pourquoi s'il n'a pas pu.
+    pub officiels: Vec<Officiel>,
+    pub officiels_de: Option<PathBuf>,
+    pub officiels_lecture: bool,
+    pub officiels_erreur: String,
     pub machine: Machine,
     /// Le modèle en cours d'installation (son nom).
     pub travail: Option<String>,
@@ -189,6 +306,17 @@ pub fn mesurer(dossier: Option<&Path>) -> Machine {
 /// (…\Strata\install d'un côté, …\Strata\terminal\current de l'autre) : chaque réglage dit où est le programme (`cwd`).
 /// S'il y en a plusieurs, celui qui contient `exige` (le fichier dont le modèle a besoin) passe d'abord.
 fn installation_strata(strata: &Path, exige: &str) -> Option<(PathBuf, PathBuf)> {
+    let trouves = installations_strata(strata);
+    trouves.iter().find(|(d, _)| exige.is_empty() || d.join(exige).exists()).or(trouves.first()).cloned()
+}
+
+/// Le Strata le plus récent de cette installation : c'est lui qui connaît le plus de modèles.
+fn strata_le_plus_recent(strata: &Path) -> Option<(PathBuf, PathBuf)> {
+    // à égalité, le premier trouvé (celui du dossier des réglages) passe devant
+    installations_strata(strata).into_iter().rev().max_by_key(|(d, _)| version_strata(d))
+}
+
+fn installations_strata(strata: &Path) -> Vec<(PathBuf, PathBuf)> {
     let mut lieux = vec![strata.to_path_buf()];
     if let Ok(lecture) = std::fs::read_dir(strata) {
         let mut reglages: Vec<PathBuf> = lecture.filter_map(Result::ok).map(|e| e.path()).filter(|p| crate::config::est_reglage_strata(p)).collect();
@@ -206,13 +334,12 @@ fn installation_strata(strata: &Path, exige: &str) -> Option<(PathBuf, PathBuf)>
     if let Some(p) = strata.parent() {
         lieux.push(p.join("terminal").join("current"));
     }
-    let trouves: Vec<(PathBuf, PathBuf)> = lieux
+    lieux
         .iter()
         .filter_map(|d| crate::config::dossier_du_moteur(d))
         .filter(|(d, _, _)| d.join("setup.py").is_file())
         .map(|(d, hote, _)| (d, hote))
-        .collect();
-    trouves.iter().find(|(d, _)| exige.is_empty() || d.join(exige).exists()).or(trouves.first()).cloned()
+        .collect()
 }
 
 /// Vrai si Strata est là et sait préparer un modèle.
@@ -459,37 +586,76 @@ fn prendre(agent: &ureq::Agent, f: &Fichier, en_cours: &Path, arret: &AtomicBool
     }
 }
 
-/// Fait préparer le modèle par Strata. `dire` reçoit la dernière ligne écrite par son installation.
-fn preparer(m: &Modele, strata: &Path, port: u64, lieu: &Path, arret: &AtomicBool, dire: &mut dyn FnMut(String)) -> Result<(), String> {
-    let (dossier, hote) = installation_strata(strata, &m.exige).ok_or_else(|| t!("Strata n'a pas été trouvé sur cet ordinateur : installez-le d'abord.").to_string())?;
-    let ici = lieu.to_string_lossy().to_string();
-    let mut c = Command::new(&hote);
-    c.arg(dossier.join("setup.py"))
-        .args(options(m, &ici, port))
-        .arg("--data-dir")
-        .arg(dossier_donnees(strata))
-        .current_dir(&dossier)
-        .env("PYTHONUTF8", "1")
-        .env("PYTHONUNBUFFERED", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let officiel = strata_officiel(strata, &dossier, &hote);
+/// Prépare une commande de Strata comme il les lance lui-même. Rend vrai s'il range ses réglages à part de son programme.
+fn comme_strata(c: &mut Command, strata: &Path, dossier: &Path, hote: &Path) -> bool {
+    c.current_dir(dossier).env("PYTHONUTF8", "1").env("PYTHONUNBUFFERED", "1");
+    let officiel = strata_officiel(strata, dossier, hote);
     if officiel {
         // au premier modèle, le dossier des réglages n'existe pas encore
-        std::fs::create_dir_all(strata).map_err(|e| e.to_string())?;
+        let _ = std::fs::create_dir_all(strata);
         // les mêmes réglages que « strata launch » : rien n'est compilé, le moteur du modèle est pris par Strata
         c.env("STRATA_CONTROL_INSTALL", "1")
             .env("STRATA_INSTALL_DIR", strata)
             .env("STRATA_NEED_ENGINE", "1")
             .env("PYTHONNOUSERSITE", "1")
-            .env("PYTHONPATH", &dossier)
+            .env("PYTHONPATH", dossier)
             .env_remove("PYTHONHOME")
             .env_remove("VIRTUAL_ENV")
             .env_remove("STRATA_NO_ACQUIRE");
     }
-    sans_fenetre(&mut c);
+    sans_fenetre(c);
+    officiel
+}
+
+/// Fait préparer le modèle par Strata. `dire` reçoit la dernière ligne écrite par son installation.
+fn preparer(m: &Modele, strata: &Path, port: u64, lieu: &Path, arret: &AtomicBool, dire: &mut dyn FnMut(String)) -> Result<(), String> {
+    let outil = installation_strata(strata, &m.exige).ok_or_else(|| t!("Strata n'a pas été trouvé sur cet ordinateur : installez-le d'abord.").to_string())?;
+    let ici = lieu.to_string_lossy().to_string();
+    installer_par_strata(outil, options(m, &ici, port), strata, &m.reglage, &m.nom_affiche, arret, dire)
+}
+
+/// Ce que dit une ligne de l'installation de Strata (`--output jsonl`) : l'avancement d'un téléchargement, une étape, ou une erreur.
+fn lire_evenement(ligne: &str) -> Result<String, String> {
+    let Ok(v) = serde_json::from_str::<Value>(ligne) else { return Ok(ligne.to_string()) };
+    let nombre = |cle: &str| v.get(cle).and_then(Value::as_f64).unwrap_or(0.0);
+    match texte(&v, "event").as_str() {
+        "progress" => {
+            let (fait, total) = (nombre("done_bytes"), nombre("total_bytes").max(1.0));
+            Ok(t!(
+                "{fichier} : {fait} sur {total} Go ({pc} %)",
+                fichier = texte(&v, "label"),
+                fait = format!("{:.1}", fait / 1e9),
+                total = format!("{:.1}", total / 1e9),
+                pc = (100.0 * fait / total).floor()
+            ))
+        }
+        "step" => Ok(texte(&v, "title")),
+        "error" => Err([texte(&v, "message"), texte(&v, "hint")].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")),
+        "done" => Ok(String::new()),
+        _ => Ok(texte(&v, "message")),
+    }
+}
+
+/// Télécharge et prépare un modèle de la liste de Strata : c'est lui qui fait tout, Atelier suit son avancement.
+fn installer_officiel(o: &Officiel, strata: &Path, port: u64, arret: &AtomicBool, dire: &mut dyn FnMut(String)) -> Result<(), String> {
+    let outil = strata_le_plus_recent(strata).ok_or_else(|| t!("Strata n'a pas été trouvé sur cet ordinateur : installez-le d'abord.").to_string())?;
+    let port = port.to_string();
+    let mut args: Vec<String> = ["--family", &o.famille, "--model", &o.taille, "--port", &port, "--host", "127.0.0.1", "--no-browser", "--no-start", "--yes", "--output", "jsonl"].map(str::to_string).into();
+    if let Some(d) = crate::config::dossier_telechargement() {
+        args.extend(["--models-dir".to_string(), d.to_string_lossy().to_string()]);
+    }
+    installer_par_strata(outil, args, strata, &o.reglage(), &o.nom(), arret, &mut |l| dire(t!("{nom} : {ligne}", nom = o.nom(), ligne = l)))
+}
+
+/// Lance l'installation de Strata, suit ce qu'elle dit, puis range le réglage qu'elle a écrit avec les autres.
+fn installer_par_strata(outil: (PathBuf, PathBuf), args: Vec<String>, strata: &Path, reglage: &str, nom: &str, arret: &AtomicBool, dire: &mut dyn FnMut(String)) -> Result<(), String> {
+    let (dossier, hote) = outil;
+    let mut c = Command::new(&hote);
+    c.arg(dossier.join("setup.py")).args(args).arg("--data-dir").arg(dossier_donnees(strata)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let officiel = comme_strata(&mut c, strata, &dossier, &hote);
     let mut enfant = c.spawn().map_err(|e| t!("L'installation de Strata n'a pas pu être lancée : {e}", e = e).to_string())?;
+    // arrêter l'installation, ou fermer Atelier, arrête aussi les programmes qu'elle a lancés
+    let _groupe = crate::moteur::job::Job::pour(&enfant);
     let tube = enfant.stdout.take().ok_or_else(|| "stdout".to_string())?;
     let lignes: Arc<Mutex<Vec<String>>> = Arc::default();
     let pour_lecture = lignes.clone();
@@ -515,25 +681,33 @@ fn preparer(m: &Modele, strata: &Path, port: u64, lieu: &Path, arret: &AtomicBoo
         let l = lignes.lock().unwrap();
         if l.len() > vues {
             vues = l.len();
-            dire(l[vues - 1].clone());
+            if let Ok(t) = lire_evenement(&l[vues - 1]) {
+                if !t.is_empty() {
+                    dire(t);
+                }
+            }
         }
         drop(l);
         std::thread::sleep(Duration::from_millis(300));
     };
     let _ = lecture.join();
-    let reglage = if officiel { strata } else { dossier.as_path() }.join(&m.reglage);
-    if !code.success() || !reglage.is_file() {
+    let ecrit = if officiel { strata } else { dossier.as_path() }.join(reglage);
+    if !code.success() || !ecrit.is_file() {
         let l = lignes.lock().unwrap();
-        let fin: Vec<&str> = l.iter().rev().take(4).rev().map(String::as_str).collect();
+        // l'erreur dite par Strata si elle est là, sinon ses dernières lignes
+        let fin: Vec<String> = match l.iter().find_map(|x| lire_evenement(x).err()) {
+            Some(e) => vec![e],
+            None => l.iter().rev().take(4).rev().filter_map(|x| lire_evenement(x).ok()).filter(|x| !x.is_empty()).collect(),
+        };
         return Err(t!("Strata n'a pas pu préparer le modèle : {fin}", fin = fin.join(" · ")));
     }
     // le nom lisible, et le réglage rangé avec les autres
-    let mut v: Value = std::fs::read_to_string(&reglage).ok().and_then(|s| serde_json::from_str(&s).ok()).ok_or_else(|| t!("Le réglage écrit par Strata est illisible.").to_string())?;
-    if !m.nom_affiche.is_empty() {
-        v["display_name"] = Value::String(m.nom_affiche.clone());
+    let mut v: Value = std::fs::read_to_string(&ecrit).ok().and_then(|s| serde_json::from_str(&s).ok()).ok_or_else(|| t!("Le réglage écrit par Strata est illisible.").to_string())?;
+    if !nom.is_empty() {
+        v["display_name"] = Value::String(nom.to_string());
     }
     let texte = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    std::fs::write(strata.join(&m.reglage), texte).map_err(|e| t!("Le réglage du modèle n'a pas pu être écrit : {e}", e = e).to_string())
+    std::fs::write(strata.join(reglage), texte).map_err(|e| t!("Le réglage du modèle n'a pas pu être écrit : {e}", e = e).to_string())
 }
 
 /// Télécharge puis prépare un modèle. `dire` reçoit l'avancement, en une ligne.
@@ -581,7 +755,7 @@ pub fn installer(m: &Modele, strata: &Path, port: u64, arret: &AtomicBool, dire:
 }
 
 /// Lit la liste et mesure la machine, dans un fil à part.
-pub fn ouvrir(suivi: Arc<Mutex<Suivi>>, strata: Option<PathBuf>, redessiner: impl Fn() + Send + 'static) {
+pub fn ouvrir(suivi: Arc<Mutex<Suivi>>, strata: Option<PathBuf>, redessiner: impl Fn() + Send + Sync + 'static) {
     {
         let mut s = suivi.lock().unwrap();
         if s.lecture || s.travail.is_some() {
@@ -590,6 +764,31 @@ pub fn ouvrir(suivi: Arc<Mutex<Suivi>>, strata: Option<PathBuf>, redessiner: imp
         s.lecture = true;
         s.erreur = false;
         s.ligne.clear();
+    }
+    let redessiner = Arc::new(redessiner);
+    // la liste de Strata prend une dizaine de secondes : elle arrive à part, et une seule fois
+    if let Some(d) = strata.clone() {
+        let mut s = suivi.lock().unwrap();
+        if !s.officiels_lecture && (s.officiels.is_empty() || s.officiels_de.as_ref() != Some(&d)) {
+            s.officiels_lecture = true;
+            s.officiels_erreur.clear();
+            let (suivi, redessiner) = (suivi.clone(), redessiner.clone());
+            std::thread::spawn(move || {
+                let r = chercher_officiels(&d);
+                let mut s = suivi.lock().unwrap();
+                s.officiels_lecture = false;
+                s.officiels_de = Some(d);
+                match r {
+                    Ok(l) => s.officiels = l,
+                    Err(e) => {
+                        s.officiels.clear();
+                        s.officiels_erreur = t!("Strata n'a pas pu donner sa liste de modèles : {e}", e = e);
+                    }
+                }
+                drop(s);
+                redessiner();
+            });
+        }
     }
     std::thread::spawn(move || {
         let liste = chercher_liste();
@@ -614,27 +813,34 @@ pub fn ouvrir(suivi: Arc<Mutex<Suivi>>, strata: Option<PathBuf>, redessiner: imp
 
 /// Installe le modèle `id` de la liste, dans un fil à part. Un seul à la fois.
 pub fn lancer(suivi: Arc<Mutex<Suivi>>, id: &str, strata: PathBuf, port: u64, redessiner: impl Fn() + Send + 'static) {
-    let (modele, arret) = {
+    let (modele, officiel, nom, arret) = {
         let mut s = suivi.lock().unwrap();
         if s.travail.is_some() {
             return;
         }
-        let Some(m) = s.modeles.iter().find(|m| m.id == id).cloned() else { return };
-        s.travail = Some(m.nom.clone());
+        let modele = s.modeles.iter().find(|m| m.id == id).cloned();
+        let officiel = s.officiels.iter().find(|o| o.id == id).cloned();
+        let Some(nom) = modele.as_ref().map(|m| m.nom.clone()).or(officiel.as_ref().map(Officiel::nom)) else { return };
+        s.travail = Some(nom.clone());
         s.erreur = false;
-        s.ligne = t!("{nom} : début du téléchargement…", nom = m.nom);
+        s.ligne = t!("{nom} : début du téléchargement…", nom = nom);
         s.arret = Arc::new(AtomicBool::new(false));
-        (m, s.arret.clone())
+        (modele, officiel, nom, s.arret.clone())
     };
     std::thread::spawn(move || {
-        let resultat = installer(&modele, &strata, port, &arret, &mut |ligne| {
+        let mut dire = |ligne| {
             suivi.lock().unwrap().ligne = ligne;
             redessiner();
-        });
+        };
+        let resultat = match (&modele, &officiel) {
+            (Some(m), _) => installer(m, &strata, port, &arret, &mut dire),
+            (_, Some(o)) => installer_officiel(o, &strata, port, &arret, &mut dire),
+            _ => Ok(()),
+        };
         let mut s = suivi.lock().unwrap();
         s.travail = None;
         match resultat {
-            Ok(()) => s.ligne = t!("{nom} est installé : choisissez-le dans la liste des modèles.", nom = modele.nom),
+            Ok(()) => s.ligne = t!("{nom} est installé : choisissez-le dans la liste des modèles.", nom = nom),
             Err(e) => {
                 s.erreur = !arret.load(Ordering::Relaxed);
                 s.ligne = e;
@@ -666,6 +872,46 @@ mod essais {
        "fichiers":[{"nom":"a","url":"https://huggingface.co/a","octets":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}],
        "installation":["x"],"reglage":"..\\settings.json"}
     ]}"#;
+
+    #[test]
+    fn la_liste_de_strata_est_lue_et_ses_evenements_aussi() {
+        let l = lire_officiels(concat!(
+            "un avis de Strata\n",
+            r#"{"family":"glimmer","family_title":"Muse-Glimmer","model":"UD-IQ4_XS","id":"glimmer-ud-iq4_xs","about":"compact","download_gb":19.4,"images":true,"recommended":true,"verdict":"fits"}"#, "\n",
+            r#"{"family":"q","family_title":"Qwen4","model":"IQ3-abliterated","id":"q-iq3","about":"","download_gb":38,"verdict":"disk","disk_need_gb":46,"disk_free_gb":12}"#, "\n",
+            r#"{"family":"--yes","family_title":"Douteux","model":"a b","id":"../x","verdict":"fits"}"#
+        ));
+        assert_eq!(l.len(), 2);
+        assert_eq!((l[0].reglage().as_str(), l[0].avis, l[0].conseille), ("strata-glimmer-ud-iq4_xs.json", Avis::Convient, true));
+        assert_eq!(l[1].avis, Avis::Disque(46.0, 12.0));
+        assert!(l[1].non_censure() && !l[0].non_censure());
+        assert!(l[0].repond_a("GLIMMER iq4") && !l[0].repond_a("glimmer qwen") && l[0].repond_a(""));
+        assert!(lire_evenement(r#"{"event":"progress","label":"a.gguf","done_bytes":1500000000,"total_bytes":3000000000}"#).unwrap().contains("50 %"));
+        assert_eq!(lire_evenement(r#"{"event":"error","message":"plus de place","hint":"faites-en"}"#), Err("plus de place · faites-en".to_string()));
+        assert_eq!(lire_evenement("du texte"), Ok("du texte".to_string()));
+    }
+
+    /// Sur une vraie installation (ATELIER_ESSAI_STRATA) : la liste ; avec ATELIER_ESSAI_OFFICIEL (un id), le début de son
+    /// téléchargement, arrêté au bout de ATELIER_ESSAI_SECONDES.
+    #[test]
+    #[ignore]
+    fn liste_reelle_de_strata() {
+        let strata = PathBuf::from(std::env::var("ATELIER_ESSAI_STRATA").unwrap());
+        let debut = Instant::now();
+        let l = chercher_officiels(&strata).unwrap();
+        println!("{} modèles en {:?}, par {:?}", l.len(), debut.elapsed(), strata_le_plus_recent(&strata).unwrap().0);
+        assert!(l.len() > 20);
+        let Ok(id) = std::env::var("ATELIER_ESSAI_OFFICIEL") else { return };
+        let o = l.iter().find(|o| o.id == id).unwrap();
+        let secondes = std::env::var("ATELIER_ESSAI_SECONDES").ok().and_then(|s| s.parse().ok()).unwrap_or(20);
+        let arret = Arc::new(AtomicBool::new(false));
+        let coupe = arret.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(secondes));
+            coupe.store(true, Ordering::Relaxed);
+        });
+        println!("résultat : {:?}", installer_officiel(o, &strata, 8080, &arret, &mut |l| println!("{l}")));
+    }
 
     #[test]
     fn la_liste_ecarte_les_entrees_douteuses() {

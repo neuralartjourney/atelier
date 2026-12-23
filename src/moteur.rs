@@ -16,7 +16,7 @@ const LIGNES_GARDEES: usize = 30;
 pub type SurLigne = Arc<dyn Fn(String) + Send + Sync>;
 
 #[cfg(windows)]
-mod job {
+pub(crate) mod job {
     //! Un « job » Windows : quand l'appli se ferme, même brutalement, Windows arrête tout ce qu'il contient.
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -59,7 +59,7 @@ mod job {
 }
 
 #[cfg(not(windows))]
-mod job {
+pub(crate) mod job {
     pub struct Job;
     impl Job {
         pub fn pour(_: &std::process::Child) -> Option<Job> {

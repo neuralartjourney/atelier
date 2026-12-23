@@ -8,7 +8,7 @@ use crate::permissions::Decision;
 use crate::session;
 use crate::tools::{self, LigneDiff, Tache, Vue};
 use eframe::egui::{self, Color32, RichText};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -92,6 +92,9 @@ pub struct Fenetre {
     /// Les modèles à télécharger, et l'installation en cours.
     catalogue: Arc<Mutex<crate::catalogue::Suivi>>,
     fenetre_modeles: bool,
+    /// Ce qu'on cherche dans la liste des modèles, et si l'on ne veut que ceux qui conviennent à ce PC.
+    cherche_modele: String,
+    seulement_adaptes: bool,
     /// Les listes de gauche, relues sur le disque par un fil à part (avec le dossier qu'elles concernent).
     listes_recues: Arc<Mutex<Option<Listes>>>,
     lecture_en_cours: Arc<std::sync::atomic::AtomicBool>,
@@ -678,6 +681,8 @@ impl Fenetre {
             navigateur: Default::default(),
             catalogue: Default::default(),
             fenetre_modeles: false,
+            cherche_modele: String::new(),
+            seulement_adaptes: false,
             listes_recues: Default::default(),
             lecture_en_cours: Default::default(),
             nb_blocs: 0,
@@ -1505,12 +1510,15 @@ impl Fenetre {
         }
         let strata = crate::config::dossier_strata(&self.app.cfg);
         let trouve = crate::catalogue::strata_utilisable(strata.as_deref());
+        let (mut cherche, mut adaptes) = (std::mem::take(&mut self.cherche_modele), self.seulement_adaptes);
         let s = self.catalogue.lock().unwrap();
         let mut ouverte = true;
         let ecran = ctx.screen_rect();
-        let large = (ecran.width() - 80.0).clamp(300.0, 600.0);
+        let large = (ecran.width() - 80.0).clamp(300.0, 680.0);
         egui::Window::new(t!("Modèles à télécharger")).open(&mut ouverte).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.set_width(large);
+            // sur ce fond, un bouton ou une case sans bord ne se verrait pas
+            ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, SOMBRE);
             if !trouve {
                 ui.add(egui::Label::new(RichText::new(t!("Strata n'a pas été trouvé. C'est le moteur qui fait tourner les modèles : installez-le, ou montrez où il est.")).color(JAUNE)).wrap());
                 ui.horizontal(|ui| {
@@ -1553,8 +1561,24 @@ impl Fenetre {
             if s.lue && s.modeles.is_empty() {
                 ui.label(t!("Aucun modèle n'est proposé pour le moment."));
             }
-            egui::ScrollArea::vertical().max_height((ecran.height() - 260.0).max(160.0)).show(ui, |ui| {
-                for m in &s.modeles {
+            if !s.officiels.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut cherche).hint_text(t!("Chercher un modèle")).desired_width(240.0));
+                    ui.checkbox(&mut adaptes, t!("Seulement ceux qui conviennent à ce PC"));
+                });
+            }
+            let mots = cherche.to_lowercase();
+            let montre = |texte: String| mots.split_whitespace().all(|m| texte.to_lowercase().contains(m));
+            egui::ScrollArea::vertical().auto_shrink([false, true]).min_scrolled_height((ecran.height() - 240.0).max(160.0)).max_height((ecran.height() - 240.0).max(160.0)).show(ui, |ui| {
+                let conseilles: Vec<_> = s
+                    .modeles
+                    .iter()
+                    .filter(|m| montre(format!("{} {}", m.nom, m.note)) && (!adaptes || crate::catalogue::empechement(m, strata.as_deref(), &s.machine).is_none()))
+                    .collect();
+                if !conseilles.is_empty() {
+                    titre_section(ui, t!("Essayés avec Atelier"));
+                }
+                for m in conseilles {
                     egui::Frame::new().fill(CARTE).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(&m.nom).size(15.0).color(TEXTE).strong());
@@ -1583,10 +1607,77 @@ impl Fenetre {
                     });
                     ui.add_space(6.0);
                 }
+                if s.officiels_lecture {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(t!("Strata prépare la liste de tous ses modèles (une dizaine de secondes)…"));
+                    });
+                }
+                if !s.officiels_erreur.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(&s.officiels_erreur).color(ROUGE)).wrap());
+                }
+                let choix: Vec<_> = s.officiels.iter().filter(|o| o.repond_a(&cherche) && (!adaptes || o.avis == crate::catalogue::Avis::Convient)).collect();
+                if s.lue && !s.officiels.is_empty() && choix.is_empty() {
+                    ui.label(petit(t!("Aucun modèle de Strata ne correspond."), GRIS));
+                }
+                for famille in choix.chunk_by(|a, b| a.titre == b.titre) {
+                    egui::Frame::new().fill(CARTE).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&famille[0].titre).size(15.0).color(TEXTE).strong());
+                            if famille.iter().any(|o| o.images) {
+                                ui.label(petit(t!("lit les images"), GRIS));
+                            }
+                        });
+                        for o in famille {
+                            self.ligne_officiel(ui, o, &s, strata.as_deref(), actions);
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
             });
         });
         drop(s);
+        (self.cherche_modele, self.seulement_adaptes) = (cherche, adaptes);
         self.fenetre_modeles = ouverte;
+    }
+
+    /// Une taille d'un modèle proposé par Strata : son bouton à droite, son nom et ce qu'il faut en savoir à gauche.
+    fn ligne_officiel(&self, ui: &mut egui::Ui, o: &crate::catalogue::Officiel, s: &crate::catalogue::Suivi, strata: Option<&Path>, actions: &mut Vec<Action>) {
+        use crate::catalogue::Avis;
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let reglage = strata.map(|d| d.join(o.reglage())).filter(|r| r.is_file());
+            if let Some(r) = reglage {
+                if r == self.app.cfg.strata_config {
+                    ui.label(RichText::new(t!("Installé")).color(ACCENT));
+                } else if ui.button(t!("Utiliser ce modèle")).clicked() {
+                    actions.push(Action::Commande(format!("/modele {}", r.display())));
+                }
+            } else {
+                let place = !matches!(o.avis, Avis::Disque(..));
+                let titre = RichText::new(t!("⬇  Télécharger")).color(Color32::from_rgb(16, 30, 26));
+                let rep = ui.add_enabled(place && s.travail.is_none(), egui::Button::new(titre).fill(ACCENT));
+                let rep = rep.on_disabled_hover_text(if place { t!("Une installation est déjà en cours.") } else { t!("Il n'y a pas assez de place sur le disque.") });
+                if rep.on_hover_text(t!("Strata télécharge ce modèle, le vérifie et le prépare.")).clicked() {
+                    actions.push(Action::InstallerModele(o.id.clone()));
+                }
+            }
+            ui.label(petit(t!("{taille} Go", taille = o.go.round()), GRIS));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let (avis, couleur) = match o.avis {
+                    Avis::Convient if o.conseille => (t!("conseillé pour ce PC").to_string(), ACCENT),
+                    Avis::Convient => (t!("convient").to_string(), ACCENT),
+                    Avis::Lent => (t!("risque d'être lent").to_string(), JAUNE),
+                    Avis::Disque(besoin, reste) => (t!("il faut {besoin} Go libres, il en reste {reste}", besoin = besoin.round(), reste = reste.floor()), JAUNE),
+                    Avis::Inconnu => (String::new(), GRIS),
+                };
+                ui.label(RichText::new(&o.taille).color(TEXTE)).on_hover_text(&o.note);
+                if o.non_censure() {
+                    ui.label(petit(t!("non censuré"), VIOLET));
+                }
+                ui.add(egui::Label::new(petit(avis, couleur)).truncate());
+            });
+        });
     }
 
     // -------------------------------------------------------------------------------------- actions
@@ -1790,6 +1881,17 @@ impl Fenetre {
         let Some(chemin) = self.image.clone() else { return };
         self.dessins += 1;
         ctx.request_repaint();
+        // essai : la fenêtre des modèles, photographiée une fois ses listes arrivées (la valeur est le texte cherché)
+        if let (true, Ok(cherche)) = (cfg!(debug_assertions), std::env::var("ATELIER_ESSAI_MODELES")) {
+            if self.dessins == 1 {
+                self.cherche_modele = cherche;
+                self.appliquer(ctx, Action::Catalogue);
+            }
+            let s = self.catalogue.lock().unwrap();
+            if s.lecture || s.officiels_lecture {
+                self.dessins = 2;
+            }
+        }
         let recue = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
                 egui::Event::Screenshot { image, .. } => Some(image.clone()),
@@ -2302,6 +2404,28 @@ mod essais {
         let (f, _) = dessiner(&mut fenetre, None);
         let nom = fenetre.catalogue.lock().unwrap().modeles[0].nom.clone();
         assert!(ou(&f, &nom).is_some(), "le modèle est affiché");
+        // la liste de Strata : chaque taille a son bouton, et il est reçu
+        {
+            let mut s = fenetre.catalogue.lock().unwrap();
+            s.modeles.clear();
+            s.officiels = (0..40)
+                .map(|i| crate::catalogue::Officiel { famille: "f".into(), titre: format!("Famille {}", i / 8), taille: format!("Q{i}"), id: format!("f-q{i}"), go: 12.0, avis: crate::catalogue::Avis::Convient, ..Default::default() })
+                .collect();
+        }
+        let (f, _) = dessiner(&mut fenetre, None);
+        assert!(ou(&f, "Famille 0").is_some() && ou(&f, "Q1").is_some());
+        let (_, recues) = dessiner(&mut fenetre, ou(&f, t!("⬇  Télécharger")));
+        assert!(recues.iter().any(|a| matches!(a, Action::InstallerModele(id) if id == "f-q0")));
+        fenetre.cherche_modele = "q33".into();
+        let (f, _) = dessiner(&mut fenetre, None);
+        assert!(ou(&f, "Famille 4").is_some() && ou(&f, "Famille 0").is_none(), "la recherche ne garde que ce qui répond");
+        fenetre.cherche_modele.clear();
+        {
+            let mut s = fenetre.catalogue.lock().unwrap();
+            s.officiels.clear();
+            s.modeles = crate::catalogue::lire_liste(include_str!("../catalogue.json"));
+        }
+        let (f, _) = dessiner(&mut fenetre, None);
         // un clic dans la fenêtre ne la referme pas
         let (f, _) = dessiner(&mut fenetre, ou(&f, &nom));
         assert!(fenetre.fenetre_modeles && ou(&f, &nom).is_some());

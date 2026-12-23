@@ -19,8 +19,10 @@ anything that writes a file, runs a command or goes on the web asks for your app
 - **Go back, switch model.** "↶ go back here" under any of your messages (or `/rembobiner`) takes the
   conversation back to just before it and puts it in the input box again; the full version stays in the list. The
   model list at the bottom (or `/modele`) switches to another model Strata has installed, keeping the conversation.
-- **Download a model in one click.** In that same list, "Download a model…" opens a window with the suggested models
-  (the `catalogue.json` file of this repository). A click on one downloads it from its author
+- **Download a model in one click.** In that same list, "Download a model…" opens a window with the models tried with
+  Atelier (the `catalogue.json` file of this repository), then all those your Strata can install (more than 80 sizes
+  with Strata 0.2.40), with their weight, whether they suit your PC, and a search. Strata downloads and prepares the
+  ones of its own list by itself. A click on a tried model downloads it from its author
   (the download resumes after a cut), checks the checksum of every file, then has Strata prepare it: it then shows
   up among the installed models. A model too large for the graphics card, the memory or the disk, or one that needs
   a newer Strata, says why it cannot be installed. Strata must already be installed, even without any model; if it is
