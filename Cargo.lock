@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "atelier"
-version = "0.3.11"
+version = "0.3.12"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -354,6 +354,7 @@ dependencies = [
  "unicode-width 0.2.0",
  "ureq",
  "webview2-com",
+ "windows",
  "windows-core",
  "windows-sys 0.61.2",
  "wry",

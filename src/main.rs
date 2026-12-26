@@ -3,6 +3,7 @@
 #[macro_use]
 mod langue;
 mod images;
+mod machine;
 mod maj;
 mod catalogue;
 
@@ -20,6 +21,8 @@ mod session;
 mod shot;
 mod tools;
 mod ui;
+mod videos;
+mod vignette;
 mod voix;
 
 use agent::{Agent, Demande, Ev, Facade};

@@ -88,6 +88,10 @@ pub enum Msg {
     PauseMoteur(Sender<bool>),
     /// L'outil a fini : relancer le moteur.
     RepriseMoteur,
+    /// Le film de la page « Vidéo » est fini, ou n'a pas pu se faire : vrai si le modèle de texte avait été arrêté pour lui.
+    CarteRendue(bool),
+    /// ComfyUI est installé, ou retrouvé : la commande qui le lance et son dossier.
+    Comfyui(Vec<String>, PathBuf),
     /// La réponse du moteur à « /etat ».
     Etat(Option<Sante>),
     /// Les modèles trouvés dans LM Studio et Ollama, et ce que la personne avait choisi (« /externe 2 »).
@@ -118,6 +122,8 @@ pub enum Cmd {
     Dossier(Box<Config>),
     /// Un autre modèle : l'assistant garde sa conversation et parle désormais à celui-ci.
     Modele(Box<Config>),
+    /// ComfyUI vient d'être réglé : la commande qui le lance et son dossier. L'assistant peut créer des images et des vidéos.
+    Comfyui(Vec<String>, PathBuf),
     /// Revenir juste avant le `rang`-ième message de la personne (dont voici le texte).
     Rembobiner { rang: usize, texte: String },
     /// Mettre une conversation enregistrée à la corbeille (None : celle en cours).
@@ -253,6 +259,7 @@ fn executer_ordre(agent: &mut Agent, cmd: Cmd, f: &mut FacadeCanal) -> bool {
                 agent.cfg.moteur_auto = c.moteur_auto;
                 agent.cfg.externe = c.externe;
             }
+            Cmd::Comfyui(commande, dossier) => (agent.cfg.image_cmd, agent.cfg.image_cwd) = (Some(commande), Some(dossier)),
             Cmd::Rembobiner { rang, texte } => match agent.rembobiner(rang, &texte) {
                 Some(retire) => {
                     f.emettre(Ev::Charge(agent.messages.clone()));
@@ -386,6 +393,10 @@ pub struct App {
     sante_connue: bool,
     moteur: Option<Moteur>,
     etat_moteur: EtatMoteur,
+    /// La page « Vidéo » occupe la carte graphique : aucun moteur ne part en attendant. Si quelqu'un en a demandé un entre
+    /// temps, il part à la fin.
+    carte_prise: bool,
+    relance_voulue: bool,
     accord: Option<Accord>,
     choix_menu: usize,
     reprise: Option<Vec<session::Resume>>,
@@ -444,6 +455,8 @@ impl App {
             sante_connue: false,
             moteur: None,
             etat_moteur: EtatMoteur::Rien,
+            carte_prise: false,
+            relance_voulue: false,
             accord: None,
             choix_menu: 0,
             reprise: None,
@@ -502,7 +515,7 @@ impl App {
                     self.envoyer(suivant);
                 }
             }
-        } else if self.sante.is_none() && !self.en_demarrage() && !self.occupe {
+        } else if self.sante.is_none() && !self.en_demarrage() && !self.carte_prise && !self.occupe {
             self.rendre_la_file();
         }
     }
@@ -528,6 +541,10 @@ impl App {
 
     /// Regarde si un moteur tourne ; sinon le lance. Le travail se fait dans un fil : l'écran reste vif.
     pub fn lancer_moteur(&mut self) {
+        if self.carte_prise {
+            self.relance_voulue = true;
+            return;
+        }
         if self.en_demarrage() || self.pret() {
             return;
         }
@@ -620,6 +637,12 @@ impl App {
             Msg::Depart(depart) => match depart {
                 Depart::DejaPret => self.etat_moteur = EtatMoteur::Rien,
                 Depart::DejaEnCours => self.etat_moteur = EtatMoteur::Attente { depuis: Instant::now() },
+                Depart::Lance(mut m) if self.carte_prise => {
+                    // il démarrait quand une vidéo a pris la carte graphique : il repartira après elle
+                    self.etat_moteur = EtatMoteur::Rien;
+                    self.relance_voulue = true;
+                    std::thread::spawn(move || m.arreter());
+                }
                 Depart::Lance(m) => {
                     self.etat_moteur = EtatMoteur::Demarrage { depuis: m.debut, ligne: String::new() };
                     self.moteur = Some(m);
@@ -667,8 +690,21 @@ impl App {
                 }
                 self.lancer_moteur();
             }
+            Msg::CarteRendue(relancer) => {
+                self.carte_prise = false;
+                if std::mem::take(&mut self.relance_voulue) || relancer {
+                    self.recevoir(Msg::RepriseMoteur);
+                }
+            }
+            Msg::Comfyui(commande, dossier) => self.regler_comfyui(commande, dossier),
             Msg::Ev(ev) => self.evenement(ev),
         }
+    }
+
+    /// ComfyUI est prêt à servir, et c'est écrit dans les réglages : la fenêtre et l'assistant l'apprennent.
+    pub fn regler_comfyui(&mut self, commande: Vec<String>, dossier: PathBuf) {
+        (self.cfg.image_cmd, self.cfg.image_cwd) = (Some(commande.clone()), Some(dossier.clone()));
+        let _ = self.tx_cmd.send(Cmd::Comfyui(commande, dossier));
     }
 
     fn evenement(&mut self, ev: Ev) {
@@ -907,10 +943,11 @@ impl App {
             }
             return;
         }
-        if self.en_demarrage() && !self.pret() && !texte.starts_with('!') && !texte.starts_with('#') {
-            // Le modèle se charge encore : la demande partira toute seule dès qu'il sera prêt.
+        if (self.en_demarrage() || self.carte_prise) && !self.pret() && !texte.starts_with('!') && !texte.starts_with('#') {
+            // Le modèle se charge encore, ou une vidéo occupe la carte : la demande partira toute seule dès qu'il sera prêt.
             self.file.push_back(texte);
-            self.note = Some((t!("Votre demande partira dès que le modèle sera prêt").to_string(), Instant::now()));
+            let note = if self.carte_prise { t!("Une vidéo est en cours : votre demande partira ensuite") } else { t!("Votre demande partira dès que le modèle sera prêt") };
+            self.note = Some((note.to_string(), Instant::now()));
             return;
         }
         if let Some(c) = texte.strip_prefix('!') {
@@ -1068,6 +1105,9 @@ impl App {
             "/demarrer" | "/start" => {
                 if self.pret() {
                     self.info(t!("Le modèle est déjà prêt."));
+                } else if self.carte_prise {
+                    self.relance_voulue = true;
+                    self.info(t!("Une vidéo est en cours : le modèle de texte sera lancé juste après."));
                 } else if self.en_demarrage() {
                     self.info(t!("Le moteur est déjà en train de démarrer."));
                 } else {

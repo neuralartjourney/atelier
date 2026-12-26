@@ -273,7 +273,58 @@ ensuite dans `%USERPROFILE%\.atelier\settings.json` comment le lancer :
   réglage `permissions` le fait pour de bon).
 - Si un programme de la liste `busy_processes` est ouvert (un jeu), aucune image n'est créée.
 - Les licences des modèles d'images varient : certaines interdisent l'usage commercial. Lisez celle du vôtre.
-- Les vidéos ne sont pas encore prises en charge.
+
+## Créer des vidéos à partir d'une image (facultatif)
+
+Le bouton « Créer une vidéo », à gauche, ouvre une page à part, qui n'a besoin d'aucun modèle de texte : choisissez une
+image, écrivez ce qui doit bouger (ou rien, pour un mouvement léger), cliquez sur « Créer la vidéo ». Le film, un MP4 de
+2 à 5 secondes sans son, apparaît sur la page et se lit d'un clic dans le volet du navigateur. Il est rangé dans votre
+dossier Vidéos, sous `Atelier` ; la page permet d'en choisir un autre. Rien ne sort de votre ordinateur.
+
+Vous pouvez aussi le demander dans une conversation : joignez une image, dites ce qui doit bouger, donnez votre accord.
+Le film va alors dans le dossier `videos` de votre projet, et la page le montre avec les autres.
+
+La première fois, la page propose d'installer ce qu'il faut, d'un clic :
+[ComfyUI](https://github.com/Comfy-Org/ComfyUI), le logiciel gratuit qui fabrique les films (licence GPL-3), et un modèle
+[Wan 2.2](https://github.com/Wan-Video/Wan2.2) (licence Apache 2.0). Tout vient des pages officielles de ComfyUI, sur GitHub
+et Hugging Face, et chaque fichier est vérifié. Vous choisissez le dossier et le modèle :
+
+| | Wan 2.2 14B, le meilleur | Wan 2.2 5B, plus petit |
+|---|---|---|
+| À télécharger, ComfyUI compris | 37 Go | 18 Go |
+| Place libre à prévoir | 47 Go | 28 Go |
+| Carte graphique | essayé avec 24 Go, et 64 Go de mémoire vive | 8 Go ou plus, d'après ComfyUI |
+
+- Il faut Windows, et une carte NVIDIA, une Radeon RX 7000 ou plus récente, ou une Intel Arc. L'installation a été essayée
+  avec une carte AMD ; pour NVIDIA et Intel, Atelier prend la version officielle de ComfyUI prévue pour elles.
+- Vous pouvez arrêter, ou fermer Atelier : l'installation reprend où elle en était. Un essai de la carte graphique a lieu
+  avant de prendre le modèle.
+- Vous avez déjà ComfyUI ? Cliquez sur « J'ai déjà ComfyUI… » et montrez son dossier. Atelier n'en pose pas un second, et
+  ne remplace aucun de vos fichiers : il ajoute ce qui manque dans `models`.
+
+Pour tout faire vous-même : réglez ComfyUI comme ci-dessus, téléchargez les fichiers dans
+[ce dépôt](https://huggingface.co/Comfy-Org/Wan-2.2/tree/main/split_files), et rangez-les dans son dossier `models` :
+
+| Dossier de `models` | Wan 2.2 14B (35 Go) | Wan 2.2 5B (17 Go) |
+|---|---|---|
+| `diffusion_models` | `wan2.2_i2v_high_noise_14B_fp8_scaled` et `wan2.2_i2v_low_noise_14B_fp8_scaled` | `wan2.2_ti2v_5B_fp16` |
+| `loras` | `wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise` et `…_low_noise` (cinq fois moins d'étapes) | |
+| `vae` | `wan_2.1_vae` | `wan2.2_vae` |
+| `text_encoders` | `umt5_xxl_fp8_e4m3fn_scaled` | `umt5_xxl_fp8_e4m3fn_scaled` |
+
+Atelier trouve seul les modèles présents et prend le 14B s'il est là. Rien à régler, sauf si vous voulez changer :
+
+- `video_quality` : le petit côté de la vidéo, en points (480 par défaut, de 240 à 1080). 720 est plus net et beaucoup
+  plus lent.
+- `video_model` : `"5B"` ou `"14B"`, pour imposer l'un des deux.
+- `video_workflow` : votre propre graphe ComfyUI au format « API », pour un autre modèle. Il doit porter `{{prompt}}` et
+  `{{image}}`, et peut porter `"{{width}}"`, `"{{height}}"`, `"{{frames}}"`, `"{{seconds}}"` et `"{{seed}}"`. Il finit
+  par un nœud SaveVideo.
+
+À savoir : sur une RX 7900 XTX, cinq secondes de film avec le 14B ont demandé neuf minutes, et deux secondes avec le 5B un
+peu moins de trois. La carte est entièrement occupée pendant ce temps ; si un modèle de texte
+tournait, il est arrêté puis relancé, comme pour une image. Une image sans texte ni menu donne un bien meilleur film :
+les lettres fondent dès qu'elles bougent.
 
 ## Les langues
 

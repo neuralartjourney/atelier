@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 /// Temps laissé au serveur d'images pour démarrer, puis pour rendre une image (secondes).
 pub const DEMARRAGE_MAX_S: u64 = 240;
 pub const CREATION_MAX_S: u64 = 1800;
+pub const VIDEO_MAX_S: u64 = 7200;
 const IMAGE_OCTETS_MAX: u64 = 64_000_000;
 /// Questions d'affilée sans réponse du serveur d'images avant de le tenir pour arrêté.
 const SANS_REPONSE_MAX: u32 = 8;
@@ -27,6 +28,68 @@ pub struct Demande {
     pub hauteur: u32,
     pub graine: u64,
 }
+
+/// Ce que le moteur est en train de faire : les mots dits ne sont pas les mêmes pour une image et pour une vidéo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Travail {
+    Image,
+    Video,
+}
+
+impl Travail {
+    /// Temps laissé au moteur pour finir (secondes).
+    fn limite(self) -> u64 {
+        match self {
+            Travail::Image => CREATION_MAX_S,
+            Travail::Video => VIDEO_MAX_S,
+        }
+    }
+
+    /// Où en est le travail : le temps passé et, quand le moteur le dit, l'étape en cours.
+    fn avance(self, secondes: u64, etapes: Option<(u32, u32)>) -> String {
+        let duree = tools::duree(secondes);
+        match (self, etapes) {
+            // la durée vient toujours après le dernier point : la page « Vidéo », qui a déjà la sienne, l'enlève
+            (Travail::Image, _) => t!("création de l'image · {duree}", duree = duree),
+            (Travail::Video, None) => t!("création de la vidéo · {duree}", duree = duree),
+            // la barre avance dès que l'étape est confiée à la carte, pas quand elle est finie : la dernière l'est donc encore
+            (Travail::Video, Some((fait, total))) if fait >= total => t!("dernière étape, puis assemblage du film · {duree}", duree = duree),
+            (Travail::Video, Some((fait, total))) => t!("création de la vidéo · étape {n} sur {total} · {duree}", n = fait.max(1), total = total, duree = duree),
+        }
+    }
+
+    fn interrompu(self) -> String {
+        match self {
+            Travail::Image => tm!("Création de l'image interrompue par la personne.").to_string(),
+            Travail::Video => tm!("Création de la vidéo interrompue par la personne.").to_string(),
+        }
+    }
+
+    fn trop_long(self) -> String {
+        let minutes = self.limite() / 60;
+        match self {
+            Travail::Image => tm!("L'image n'est pas prête après {minutes} minutes : création abandonnée.", minutes = minutes),
+            Travail::Video => tm!("La vidéo n'est pas prête après {minutes} minutes : création abandonnée.", minutes = minutes),
+        }
+    }
+
+    fn moteur_muet(self) -> String {
+        match self {
+            Travail::Image => tm!("Le moteur d'images ne répond plus : il s'est sans doute arrêté (manque de mémoire ?). Aucune image n'a été créée.").to_string(),
+            Travail::Video => tm!("Le moteur d'images ne répond plus : il s'est sans doute arrêté (manque de mémoire ?). Aucune vidéo n'a été créée.").to_string(),
+        }
+    }
+
+    fn perdu(self, e: impl std::fmt::Display) -> String {
+        match self {
+            Travail::Image => tm!("L'image est faite mais n'a pas pu être récupérée : {e}", e = e),
+            Travail::Video => tm!("La vidéo est faite mais n'a pas pu être récupérée : {e}", e = e),
+        }
+    }
+}
+
+/// Un fichier rendu par le moteur : son nom, son sous-dossier et son genre (« output » ou « temp »).
+pub type Rendu = (String, String, String);
 
 pub struct Image {
     pub png: Vec<u8>,
@@ -48,6 +111,17 @@ pub fn nom_de(description: &str) -> String {
         if nom.len() >= 40 {
             break;
         }
+        // une lettre accentuée garde sa lettre : « été » donne « ete »
+        let c = match c {
+            'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' | 'À' | 'Â' => 'a',
+            'ç' | 'Ç' => 'c',
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' => 'e',
+            'î' | 'ï' | 'í' | 'ì' | 'Î' => 'i',
+            'ñ' => 'n',
+            'ô' | 'ö' | 'ó' | 'ò' | 'õ' | 'Ô' => 'o',
+            'ù' | 'û' | 'ü' | 'ú' => 'u',
+            _ => c,
+        };
         if c.is_ascii_alphanumeric() {
             nom.push(c.to_ascii_lowercase());
         } else if !nom.is_empty() && !nom.ends_with('-') {
@@ -58,14 +132,14 @@ pub fn nom_de(description: &str) -> String {
     if nom.is_empty() { "image".to_string() } else { nom }
 }
 
-fn graine_au_hasard() -> u64 {
+pub fn graine_au_hasard() -> u64 {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     ((t ^ (t >> 29)) as u64) % (1 << 48)
 }
 
-/// Écrit l'image sans jamais écraser un fichier : si le nom a été pris pendant la création, le suivant est essayé.
+/// Écrit l'image (ou la vidéo) sans jamais écraser un fichier : si le nom a été pris pendant la création, le suivant est essayé.
 /// Renvoie le chemin réellement écrit.
-pub fn enregistrer(voulu: &Path, png: &[u8]) -> std::io::Result<PathBuf> {
+pub fn enregistrer(voulu: &Path, octets: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write;
     if let Some(parent) = voulu.parent() {
         std::fs::create_dir_all(parent)?;
@@ -73,7 +147,7 @@ pub fn enregistrer(voulu: &Path, png: &[u8]) -> std::io::Result<PathBuf> {
     let mut chemin = voulu.to_path_buf();
     for _ in 0..50 {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&chemin) {
-            Ok(mut f) => return f.write_all(png).map(|_| chemin),
+            Ok(mut f) => return f.write_all(octets).map(|_| chemin),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => chemin = chemin_libre(voulu),
             Err(e) => return Err(e),
         }
@@ -87,8 +161,9 @@ pub fn chemin_libre(voulu: &Path) -> PathBuf {
         return voulu.to_path_buf();
     }
     let base = voulu.file_stem().and_then(|s| s.to_str()).unwrap_or("image").to_string();
+    let genre = voulu.extension().and_then(|s| s.to_str()).unwrap_or("png").to_string();
     let dossier = voulu.parent().map(Path::to_path_buf).unwrap_or_default();
-    (2..10_000).map(|n| dossier.join(format!("{base}-{n}.png"))).find(|p| !p.exists()).unwrap_or_else(|| voulu.to_path_buf())
+    (2..10_000).map(|n| dossier.join(format!("{base}-{n}.{genre}"))).find(|p| !p.exists()).unwrap_or_else(|| voulu.to_path_buf())
 }
 
 /// Lit ce que le modèle demande : la description, la taille, la graine et l'endroit où ranger l'image.
@@ -131,26 +206,31 @@ pub fn graphe_fourni(modele: &str, d: &Demande, etapes: u32, force: f64) -> Valu
     })
 }
 
+impl Demande {
+    /// Ce qu'Atelier met à la place des marques d'un graphe à soi.
+    fn marques(&self) -> [(&'static str, Value); 4] {
+        [("prompt", json!(self.description)), ("width", json!(self.largeur)), ("height", json!(self.hauteur)), ("seed", json!(self.graine))]
+    }
+}
+
 /// Remplit un graphe à soi (exporté de ComfyUI au format « API ») : partout où il contient {{prompt}}, {{width}},
-/// {{height}} ou {{seed}}, Atelier met la description, la taille et la graine.
-pub fn remplir(graphe: &mut Value, d: &Demande) {
+/// {{height}}, {{seed}}…, Atelier met la valeur demandée.
+pub fn remplir(graphe: &mut Value, marques: &[(&str, Value)]) {
+    let ecrite = |nom: &str| ["{{", nom, "}}"].concat();
     match graphe {
-        Value::String(s) => match s.trim() {
-            "{{width}}" => *graphe = json!(d.largeur),
-            "{{height}}" => *graphe = json!(d.hauteur),
-            "{{seed}}" => *graphe = json!(d.graine),
-            // une marque au milieu d'un texte plus long est remplacée sur place
-            _ if s.contains("{{") => {
-                *s = s
-                    .replace("{{prompt}}", &d.description)
-                    .replace("{{width}}", &d.largeur.to_string())
-                    .replace("{{height}}", &d.hauteur.to_string())
-                    .replace("{{seed}}", &d.graine.to_string())
+        Value::String(s) if s.contains("{{") => {
+            // une marque seule devient la valeur elle-même : un nombre reste un nombre
+            if let Some((_, valeur)) = marques.iter().find(|(nom, _)| s.trim() == ecrite(nom)) {
+                *graphe = valeur.clone();
+                return;
             }
-            _ => {}
-        },
-        Value::Array(a) => a.iter_mut().for_each(|v| remplir(v, d)),
-        Value::Object(o) => o.values_mut().for_each(|v| remplir(v, d)),
+            // une marque au milieu d'un texte plus long est remplacée sur place
+            for (nom, valeur) in marques {
+                *s = s.replace(&ecrite(nom), &valeur.as_str().map(str::to_string).unwrap_or_else(|| valeur.to_string()));
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|v| remplir(v, marques)),
+        Value::Object(o) => o.values_mut().for_each(|v| remplir(v, marques)),
         _ => {}
     }
 }
@@ -177,43 +257,171 @@ fn lire_graphe(cfg: &Config) -> Result<Option<Value>, String> {
 /// commande pour le lancer.
 pub fn verifier(cfg: &Config) -> Result<(), String> {
     lire_graphe(cfg)?;
+    present(cfg)?;
+    // aucun modèle d'images à coup sûr : on le dit sans déranger la carte graphique
+    if cfg.image_graphe.is_none() && cfg.image_modele.is_none() && modeles_ranges(cfg, &["checkpoints"]).is_some_and(|(noms, certain)| certain && noms.is_empty()) {
+        return Err(aucun_modele());
+    }
+    Ok(())
+}
+
+fn aucun_modele() -> String {
+    tm!("Le moteur d'images n'a aucun modèle : la personne doit en ranger un dans le dossier models/checkpoints de ComfyUI, ou indiquer son propre graphe (réglage « image_workflow »).").to_string()
+}
+
+/// Le dossier de ComfyUI, d'après la commande qui le lance (celui de son « main.py »).
+pub fn dossier_comfyui(cfg: &Config) -> Option<PathBuf> {
+    let programme = Path::new(cfg.image_cmd.as_ref()?.iter().find(|a| a.to_lowercase().ends_with("main.py"))?);
+    let programme = if programme.is_absolute() { programme.to_path_buf() } else { cfg.image_cwd.as_ref()?.join(programme) };
+    programme.parent().map(Path::to_path_buf)
+}
+
+/// Vrai si une commande lance ComfyUI et que son programme est toujours là : il a pu être effacé, ou son disque débranché.
+pub fn installe(cfg: &Config) -> bool {
+    cfg.image_cmd.as_ref().and_then(|c| c.first()).map(Path::new).is_some_and(|p| !p.is_absolute() || p.exists())
+}
+
+/// Les fichiers que ComfyUI propose dans ses listes : le reste (un téléchargement en cours, une note) n'est pas un modèle.
+const FICHIERS_DE_MODELES: [&str; 8] = ["safetensors", "sft", "ckpt", "pt", "pt2", "pth", "bin", "pkl"];
+
+/// Le dossier « models » du ComfyUI qu'Atelier lance. None quand il range ses modèles ailleurs (dossiers donnés dans sa
+/// commande), ou quand on ne sait pas où il est.
+pub fn dossier_des_modeles(cfg: &Config) -> Option<PathBuf> {
+    let ailleurs = cfg.image_cmd.iter().flatten().any(|a| a.starts_with("--extra-model-paths-config") || a.starts_with("--base-directory"));
+    dossier_comfyui(cfg).map(|d| d.join("models")).filter(|d| !ailleurs && d.is_dir())
+}
+
+/// Les modèles rangés là où ComfyUI cherche ces genres de fichiers (« vae », « loras »…), et si l'on est certain de n'en
+/// oublier aucun. None quand on ne sait pas où il cherche.
+pub fn modeles_ranges(cfg: &Config, genres: &[&str]) -> Option<(Vec<String>, bool)> {
+    let models = dossier_des_modeles(cfg)?;
+    let comfy = models.parent()?;
+    let autres = std::fs::read_to_string(comfy.join("extra_model_paths.yaml")).ok();
+    let mut dossiers: Vec<PathBuf> = genres.iter().map(|g| models.join(g)).collect();
+    dossiers.extend(autres.iter().flat_map(|t| dossiers_du_yaml(t, comfy, genres)));
+    Some((modeles_dans(dossiers), autres.is_none()))
+}
+
+/// Les modèles de ces dossiers et de leurs sous-dossiers.
+pub fn modeles_dans(mut dossiers: Vec<PathBuf>) -> Vec<String> {
+    let mut noms = Vec::new();
+    while let Some(d) = dossiers.pop() {
+        for p in std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                dossiers.push(p);
+            } else if p.extension().is_some_and(|e| FICHIERS_DE_MODELES.contains(&e.to_string_lossy().to_lowercase().as_str())) {
+                noms.extend(p.file_name().map(|n| n.to_string_lossy().to_string()));
+            }
+        }
+    }
+    noms
+}
+
+/// Les dossiers que donne « extra_model_paths.yaml » pour ces genres de fichiers : un « base_path » par partie, puis un
+/// dossier par genre, sur la même ligne ou sur les suivantes.
+pub fn dossiers_du_yaml(texte: &str, comfy: &Path, genres: &[&str]) -> Vec<PathBuf> {
+    let (mut base, mut genre, mut dossiers) = (comfy.to_path_buf(), "", Vec::new());
+    for ligne in texte.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        // une lettre de disque (« D:/… ») porte aussi un deux-points, mais sans espace ensuite
+        let (cle, valeur) = match ligne.trim().split_once(':') {
+            Some((c, v)) if (v.is_empty() || v.starts_with(char::is_whitespace)) && c.chars().all(|x| x.is_alphanumeric() || x == '_' || x == '-') => (Some(c), v),
+            _ => (None, ligne.trim()),
+        };
+        if let Some(c) = cle {
+            genre = c;
+            if !ligne.starts_with(char::is_whitespace) {
+                base = comfy.to_path_buf();
+            }
+        }
+        let valeur = valeur.split(" #").next().unwrap_or("").trim().trim_matches(['"', '\'', '|', '>']);
+        match genre {
+            _ if valeur.is_empty() => {}
+            "base_path" => base = comfy.join(valeur),
+            g if genres.contains(&g) => dossiers.push(base.join(valeur)),
+            _ => {}
+        }
+    }
+    dossiers
+}
+
+/// Les serveurs en train de travailler pour Atelier : une seule création à la fois sur chacun. Une conversation et la page
+/// « Vidéo » pourraient sinon se couper l'herbe sous le pied, l'une arrêtant le moteur de l'autre.
+static AU_TRAVAIL: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+struct Tour(String);
+
+impl Tour {
+    fn prendre(url: &str) -> Result<Tour, String> {
+        let mut pris = AU_TRAVAIL.lock().unwrap();
+        if pris.iter().any(|u| u == url) {
+            return Err(deja_au_travail());
+        }
+        pris.push(url.to_string());
+        Ok(Tour(url.to_string()))
+    }
+}
+
+impl Drop for Tour {
+    fn drop(&mut self) {
+        AU_TRAVAIL.lock().unwrap_or_else(|e| e.into_inner()).retain(|u| *u != self.0);
+    }
+}
+
+fn deja_au_travail() -> String {
+    tm!("Une autre image ou une autre vidéo est en cours de création : il faut attendre qu'elle soit finie.").to_string()
+}
+
+/// Le serveur est libre, et il répond déjà ou une commande permet de le lancer.
+pub fn present(cfg: &Config) -> Result<(), String> {
     let url = cfg.adresse_images();
+    if AU_TRAVAIL.lock().unwrap().contains(&url) {
+        return Err(deja_au_travail());
+    }
     if cfg.image_cmd.is_none() && !repond(&url) {
         return Err(tm!("Le moteur d'images ne répond pas à {url}. La personne doit lancer ComfyUI, ou indiquer la commande qui le lance (réglage « image_engine_command »).", url = url));
     }
     Ok(())
 }
 
-fn http(delai: Duration) -> ureq::Agent {
+pub fn http(delai: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new().timeout(delai).build()
 }
 
-fn json_de(rep: ureq::Response) -> Option<Value> {
+pub fn json_de(rep: ureq::Response) -> Option<Value> {
     serde_json::from_reader(rep.into_reader().take(IMAGE_OCTETS_MAX)).ok()
 }
 
 /// Vrai si le serveur d'images répond à cette adresse.
 pub fn repond(url: &str) -> bool {
-    http(Duration::from_secs(2)).get(&format!("{url}/system_stats")).call().is_ok()
+    // sur cet ordinateur, la connexion est immédiate ou refusée ; Windows, lui, insisterait deux secondes
+    let local = url.contains("127.0.0.1") || url.contains("localhost");
+    let connexion = Duration::from_millis(if local { 300 } else { 2000 });
+    ureq::AgentBuilder::new().timeout_connect(connexion).timeout_read(Duration::from_secs(2)).build().get(&format!("{url}/system_stats")).call().is_ok()
+}
+
+/// Les fichiers que le serveur propose pour ce champ de ce nœud (un dossier de modèles).
+pub fn fichiers_connus(url: &str, noeud: &str, champ: &str) -> Result<Vec<String>, String> {
+    let rep = http(Duration::from_secs(20))
+        .get(&format!("{url}/object_info/{noeud}"))
+        .call()
+        .map_err(|e| tm!("Le moteur d'images n'a pas donné la liste de ses modèles : {e}", e = e))?;
+    let v = json_de(rep).unwrap_or(Value::Null);
+    let champ = &v[noeud]["input"]["required"][champ];
+    // selon la version de ComfyUI : [[noms…]] ou ["COMBO", {"options": [noms…]}]
+    let noms = champ.get(0).and_then(Value::as_array).or_else(|| champ.get(1).and_then(|o| o.get("options")).and_then(Value::as_array));
+    Ok(noms.into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())
 }
 
 /// Le premier modèle complet que le serveur connaît (son dossier « checkpoints »).
 fn premier_modele(url: &str) -> Result<String, String> {
-    let rep = http(Duration::from_secs(20))
-        .get(&format!("{url}/object_info/CheckpointLoaderSimple"))
-        .call()
-        .map_err(|e| tm!("Le moteur d'images n'a pas donné la liste de ses modèles : {e}", e = e))?;
-    let v = json_de(rep).unwrap_or(Value::Null);
-    let champ = &v["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"];
-    // selon la version de ComfyUI : [[noms…]] ou ["COMBO", {"options": [noms…]}]
-    let noms = champ.get(0).and_then(Value::as_array).or_else(|| champ.get(1).and_then(|o| o.get("options")).and_then(Value::as_array));
-    noms.and_then(|n| n.iter().filter_map(Value::as_str).next())
-        .map(str::to_string)
-        .ok_or_else(|| tm!("Le moteur d'images n'a aucun modèle : la personne doit en ranger un dans le dossier models/checkpoints de ComfyUI, ou indiquer son propre graphe (réglage « image_workflow »).").to_string())
+    fichiers_connus(url, "CheckpointLoaderSimple", "ckpt_name")?
+        .into_iter()
+        .next()
+        .ok_or_else(aucun_modele)
 }
 
 /// Ce que ComfyUI répond quand il refuse un graphe ou qu'un nœud échoue, en une ou deux lignes.
-fn raison(v: &Value) -> String {
+pub fn raison(v: &Value) -> String {
     let mut lignes: Vec<String> = Vec::new();
     if let Some(m) = v["error"]["message"].as_str().or_else(|| v["error"].as_str()) {
         lignes.push(m.to_string());
@@ -236,8 +444,8 @@ fn raison(v: &Value) -> String {
 
 /// L'image que la génération a rendue : (nom, sous-dossier, genre). Une image enregistrée (« output ») passe avant
 /// un simple aperçu (« temp »).
-fn image_rendue(entree: &Value) -> Option<(String, String, String)> {
-    let toutes: Vec<(String, String, String)> = entree["outputs"]
+fn image_rendue(entree: &Value) -> Option<Rendu> {
+    let toutes: Vec<Rendu> = entree["outputs"]
         .as_object()?
         .values()
         .filter_map(|sortie| {
@@ -252,23 +460,54 @@ fn poster(url: &str, chemin: &str, corps: &Value, delai: Duration) -> Result<ure
     http(delai).post(&format!("{url}{chemin}")).set("Content-Type", "application/json").send_string(&corps.to_string())
 }
 
-/// Envoie le graphe, attend l'image et la rapporte. Le serveur doit déjà répondre. `lance` : le serveur, si c'est
-/// Atelier qui l'a lancé, pour voir tout de suite s'il s'arrête en chemin.
-fn produire(cfg: &Config, url: &str, d: &Demande, annule: &Arc<AtomicBool>, mut lance: Option<&mut Moteur>, dire: &mut dyn FnMut(String)) -> Result<(Vec<u8>, String), String> {
-    let (graphe, modele) = match lire_graphe(cfg)? {
-        Some(mut g) => {
-            remplir(&mut g, d);
-            (g, String::new())
+/// Où en est un graphe, d'après les barres que ComfyUI écrit : une par tirage, l'une après l'autre.
+struct Etapes {
+    /// Le nombre d'étapes de chaque tirage du graphe.
+    tirages: Vec<u32>,
+    /// Les étapes des tirages finis, et la barre vue en dernier.
+    finies: u32,
+    vue: Option<(u32, u32)>,
+}
+
+impl Etapes {
+    fn de(graphe: &Value) -> Etapes {
+        let entier = |v: &Value| v.as_u64().unwrap_or(0) as u32;
+        let tirages = graphe
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.values())
+            .filter_map(|n| {
+                let e = &n["inputs"];
+                match n["class_type"].as_str()? {
+                    "KSampler" => Some(entier(&e["steps"])),
+                    "KSamplerAdvanced" => Some(entier(&e["end_at_step"]).min(entier(&e["steps"])).saturating_sub(entier(&e["start_at_step"]))),
+                    _ => None,
+                }
+            })
+            .filter(|n| *n > 0)
+            .collect();
+        Etapes { tirages, finies: 0, vue: None }
+    }
+
+    /// Les étapes confiées à la carte et leur nombre en tout ; None pour un graphe dont on ne connaît pas les tirages.
+    fn lire(&mut self, barre: Option<(u32, u32)>) -> Option<(u32, u32)> {
+        if let Some((fait, total)) = barre.filter(|b| self.tirages.contains(&b.1)) {
+            // une barre qui revient en arrière : c'est celle du tirage suivant
+            if let Some((_, avant)) = self.vue.filter(|v| fait < v.0) {
+                self.finies += avant;
+            }
+            self.vue = Some((fait, total));
         }
-        None => {
-            let modele = match &cfg.image_modele {
-                Some(m) => m.clone(),
-                None => premier_modele(url)?,
-            };
-            (graphe_fourni(&modele, d, cfg.image_etapes, cfg.image_cfg), modele)
-        }
-    };
-    let envoi = json!({"prompt": graphe, "client_id": format!("atelier-{}", d.graine)});
+        let total: u32 = self.tirages.iter().sum();
+        (total > 0).then(|| ((self.finies + self.vue.map_or(0, |v| v.0)).min(total), total))
+    }
+}
+
+/// Envoie un graphe et attend que le moteur ait fini. Rend ce que le moteur a noté de ce travail (ses sorties). Le
+/// serveur doit déjà répondre. `lance` : le serveur, si c'est Atelier qui l'a lancé, pour voir tout de suite s'il
+/// s'arrête en chemin.
+pub fn executer(url: &str, graphe: &Value, travail: Travail, annule: &Arc<AtomicBool>, mut lance: Option<&mut Moteur>, dire: &mut dyn FnMut(String)) -> Result<Value, String> {
+    let envoi = json!({"prompt": graphe, "client_id": format!("atelier-{}", graine_au_hasard())});
     let id = match poster(url, "/prompt", &envoi, Duration::from_secs(60)) {
         Ok(rep) => json_de(rep).and_then(|v| v["prompt_id"].as_str().map(str::to_string)),
         Err(ureq::Error::Status(_, rep)) => {
@@ -281,17 +520,20 @@ fn produire(cfg: &Config, url: &str, d: &Demande, annule: &Arc<AtomicBool>, mut 
     let debut = Instant::now();
     let lecteur = http(Duration::from_secs(20));
     let mut sans_reponse = 0u32;
-    let rendue = loop {
+    let mut etapes = Etapes::de(graphe);
+    // sans le retrait de la file, un travail encore en attente partirait plus tard et reprendrait la carte graphique
+    let abandonner = || {
+        let _ = poster(url, "/interrupt", &json!({"prompt_id": id}), Duration::from_secs(5));
+        let _ = poster(url, "/queue", &json!({"delete": [id]}), Duration::from_secs(5));
+    };
+    loop {
         if annule.load(Ordering::Relaxed) {
-            let _ = poster(url, "/interrupt", &json!({"prompt_id": id}), Duration::from_secs(5));
-            let _ = poster(url, "/queue", &json!({"delete": [id]}), Duration::from_secs(5));
-            return Err(tm!("Création de l'image interrompue par la personne.").to_string());
+            abandonner();
+            return Err(travail.interrompu());
         }
-        if debut.elapsed() > Duration::from_secs(CREATION_MAX_S) {
-            let _ = poster(url, "/interrupt", &json!({"prompt_id": id}), Duration::from_secs(5));
-            // sans cela, un travail encore en file partirait plus tard et reprendrait la carte graphique
-            let _ = poster(url, "/queue", &json!({"delete": [id]}), Duration::from_secs(5));
-            return Err(tm!("L'image n'est pas prête après {minutes} minutes : création abandonnée.", minutes = CREATION_MAX_S / 60));
+        if debut.elapsed() > Duration::from_secs(travail.limite()) {
+            abandonner();
+            return Err(travail.trop_long());
         }
         if let Some(m) = lance.as_deref_mut() {
             if let Some(code) = m.termine() {
@@ -301,30 +543,65 @@ fn produire(cfg: &Config, url: &str, d: &Demande, annule: &Arc<AtomicBool>, mut 
         let reponse = lecteur.get(&format!("{url}/history/{id}")).call();
         sans_reponse = if reponse.is_ok() { 0 } else { sans_reponse + 1 };
         if sans_reponse >= SANS_REPONSE_MAX {
-            return Err(tm!("Le moteur d'images ne répond plus : il s'est sans doute arrêté (manque de mémoire ?). Aucune image n'a été créée.").to_string());
+            return Err(travail.moteur_muet());
         }
         if let Some(entree) = reponse.ok().and_then(json_de).and_then(|v| v.get(&id).cloned()) {
             if entree["status"]["status_str"].as_str() == Some("error") {
                 return Err(tm!("Le moteur d'images a échoué :\n{raison}", raison = raison(&entree)));
             }
-            match image_rendue(&entree) {
-                Some(i) => break i,
-                None => return Err(tm!("Le moteur d'images a fini sans rendre d'image : le graphe doit se terminer par un nœud SaveImage.").to_string()),
-            }
+            return Ok(entree);
         }
-        dire(t!("création de l'image… {secondes} s", secondes = debut.elapsed().as_secs()));
+        // les barres ne se lisent que chez un serveur lancé par Atelier
+        let ou = lance.as_deref().and_then(|m| etapes.lire(m.avancement()));
+        dire(travail.avance(debut.elapsed().as_secs(), ou));
         std::thread::sleep(Duration::from_millis(1000));
-    };
-    let (nom, sous_dossier, genre) = rendue;
+    }
+}
+
+/// Où ComfyUI garde un fichier qu'Atelier y a mis ou fait faire (« atelier/… »), s'il a bien cette taille. None quand on ne sait
+/// pas où il range les siens.
+pub fn copie_de(cfg: &Config, (nom, sous_dossier, genre): &Rendu, octets: usize) -> Option<PathBuf> {
+    let ailleurs = |a: &String| ["--base-directory", "--output-directory", "--input-directory"].iter().any(|o| a.starts_with(o));
+    let comfy = dossier_comfyui(cfg).filter(|_| !cfg.image_cmd.iter().flatten().any(ailleurs))?;
+    let a_nous = sous_dossier == "atelier" && ["input", "output"].contains(&genre.as_str()) && Path::new(nom).file_name().is_some_and(|f| f == nom.as_str());
+    let copie = comfy.join(genre).join(sous_dossier).join(nom);
+    (a_nous && std::fs::metadata(&copie).is_ok_and(|m| m.is_file() && m.len() == octets as u64)).then_some(copie)
+}
+
+/// Va chercher sur le serveur un fichier qu'il vient de rendre.
+pub fn rapporter(url: &str, (nom, sous_dossier, genre): &Rendu, travail: Travail, octets_max: u64) -> Result<Vec<u8>, String> {
     let rep = http(Duration::from_secs(120))
         .get(&format!("{url}/view"))
-        .query("filename", &nom)
-        .query("subfolder", &sous_dossier)
-        .query("type", &genre)
+        .query("filename", nom)
+        .query("subfolder", sous_dossier)
+        .query("type", genre)
         .call()
-        .map_err(|e| tm!("L'image est faite mais n'a pas pu être récupérée : {e}", e = e))?;
+        .map_err(|e| travail.perdu(e))?;
     let mut octets = Vec::new();
-    rep.into_reader().take(IMAGE_OCTETS_MAX).read_to_end(&mut octets).map_err(|e| tm!("L'image est faite mais n'a pas pu être récupérée : {e}", e = e))?;
+    rep.into_reader().take(octets_max).read_to_end(&mut octets).map_err(|e| travail.perdu(e))?;
+    Ok(octets)
+}
+
+/// Fait l'image demandée et la rapporte. Le serveur doit déjà répondre.
+fn produire(cfg: &Config, url: &str, d: &Demande, annule: &Arc<AtomicBool>, lance: Option<&mut Moteur>, dire: &mut dyn FnMut(String)) -> Result<(Vec<u8>, String), String> {
+    let (graphe, modele) = match lire_graphe(cfg)? {
+        Some(mut g) => {
+            remplir(&mut g, &d.marques());
+            (g, String::new())
+        }
+        None => {
+            let modele = match &cfg.image_modele {
+                Some(m) => m.clone(),
+                None => premier_modele(url)?,
+            };
+            (graphe_fourni(&modele, d, cfg.image_etapes, cfg.image_cfg), modele)
+        }
+    };
+    let entree = executer(url, &graphe, Travail::Image, annule, lance, dire)?;
+    let Some(rendue) = image_rendue(&entree) else {
+        return Err(tm!("Le moteur d'images a fini sans rendre d'image : le graphe doit se terminer par un nœud SaveImage.").to_string());
+    };
+    let octets = rapporter(url, &rendue, Travail::Image, IMAGE_OCTETS_MAX)?;
     if !octets.starts_with(&[0x89, b'P', b'N', b'G']) {
         return Err(tm!("Le moteur d'images n'a pas rendu une image PNG : le graphe doit se terminer par un nœud SaveImage.").to_string());
     }
@@ -332,7 +609,7 @@ fn produire(cfg: &Config, url: &str, d: &Demande, annule: &Arc<AtomicBool>, mut 
 }
 
 /// Lance le serveur d'images et attend qu'il réponde.
-fn demarrer(cfg: &Config, url: &str, annule: &Arc<AtomicBool>, dire: &mut dyn FnMut(String)) -> Result<Moteur, String> {
+fn demarrer(cfg: &Config, url: &str, travail: Travail, annule: &Arc<AtomicBool>, dire: &mut dyn FnMut(String)) -> Result<Moteur, String> {
     let Some(cmd) = cfg.image_cmd.as_ref() else {
         return Err(tm!("Le moteur d'images ne répond pas à {url}. La personne doit lancer ComfyUI, ou indiquer la commande qui le lance (réglage « image_engine_command »).", url = url));
     };
@@ -349,7 +626,7 @@ fn demarrer(cfg: &Config, url: &str, annule: &Arc<AtomicBool>, dire: &mut dyn Fn
         }
         if annule.load(Ordering::Relaxed) {
             m.arreter();
-            return Err(tm!("Création de l'image interrompue par la personne.").to_string());
+            return Err(travail.interrompu());
         }
         if debut.elapsed() > Duration::from_secs(DEMARRAGE_MAX_S) {
             let fin = m.fin_du_journal(8);
@@ -361,20 +638,58 @@ fn demarrer(cfg: &Config, url: &str, annule: &Arc<AtomicBool>, dire: &mut dyn Fn
     }
 }
 
-/// Crée une image. Si Atelier a dû lancer le serveur d'images, il l'arrête ensuite ; s'il tournait déjà, il lui
+/// Tant qu'il existe, l'ordinateur ne se met pas en veille de lui-même (l'écran, lui, peut s'éteindre). À garder dans le
+/// fil qui l'a créé.
+pub struct Eveille;
+
+impl Eveille {
+    pub fn nouveau() -> Eveille {
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
+            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+        }
+        Eveille
+    }
+}
+
+impl Drop for Eveille {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS};
+            SetThreadExecutionState(ES_CONTINUOUS);
+        }
+    }
+}
+
+/// Fait travailler le moteur d'images. Si Atelier a dû le lancer, il l'arrête ensuite ; s'il tournait déjà, il lui
 /// demande seulement de vider la carte graphique. Dans les deux cas la carte est rendue au modèle de texte.
-pub fn creer(cfg: &Config, d: &Demande, annule: &Arc<AtomicBool>, dire: &mut dyn FnMut(String)) -> Result<Image, String> {
+pub fn avec_le_moteur<T>(
+    cfg: &Config,
+    travail: Travail,
+    annule: &Arc<AtomicBool>,
+    dire: &mut dyn FnMut(String),
+    faire: impl FnOnce(&str, Option<&mut Moteur>, &mut dyn FnMut(String)) -> Result<T, String>,
+) -> Result<T, String> {
     let url = cfg.adresse_images();
-    let debut = Instant::now();
-    let mut lance = if repond(&url) { None } else { Some(demarrer(cfg, &url, annule, dire)?) };
-    let resultat = produire(cfg, &url, d, annule, lance.as_mut(), dire);
+    let _tour = Tour::prendre(&url)?;
+    let _eveille = Eveille::nouveau();
+    let mut lance = if repond(&url) { None } else { Some(demarrer(cfg, &url, travail, annule, dire)?) };
+    let resultat = faire(&url, lance.as_mut(), dire);
     match lance {
         Some(mut m) => m.arreter(),
         None => {
             let _ = poster(&url, "/free", &json!({"unload_models": true, "free_memory": true}), Duration::from_secs(10));
         }
     }
-    resultat.map(|(png, modele)| Image { png, modele, duree: debut.elapsed() })
+    resultat
+}
+
+/// Crée une image.
+pub fn creer(cfg: &Config, d: &Demande, annule: &Arc<AtomicBool>, dire: &mut dyn FnMut(String)) -> Result<Image, String> {
+    let debut = Instant::now();
+    avec_le_moteur(cfg, Travail::Image, annule, dire, |url, lance, dire| produire(cfg, url, d, annule, lance, dire)).map(|(png, modele)| Image { png, modele, duree: debut.elapsed() })
 }
 
 /// La taille d'une image PNG, lue dans son en-tête.
@@ -387,7 +702,7 @@ pub fn taille_png(octets: &[u8]) -> Option<(u32, u32)> {
 }
 
 #[cfg(test)]
-mod essais {
+pub(crate) mod essais {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
 
@@ -407,7 +722,7 @@ mod essais {
     #[test]
     fn le_nom_du_fichier_vient_de_la_description() {
         assert_eq!(nom_de("A red boat, on a LAKE !"), "a-red-boat-on-a-lake");
-        assert_eq!(nom_de("été"), "t");
+        assert_eq!(nom_de("L'été, à l'Île"), "l-ete-a-l-ile");
         assert_eq!(nom_de("  ...  "), "image");
         assert!(nom_de(&"mot ".repeat(40)).len() <= 40);
     }
@@ -446,7 +761,7 @@ mod essais {
     fn un_graphe_a_soi_est_rempli_aux_marques() {
         let mut g = json!({"3": {"inputs": {"text": "photo, {{prompt}}, sharp", "clip": ["1", 1]}},
                            "4": {"inputs": {"width": "{{width}}", "height": "{{height}}"}}, "5": {"inputs": {"seed": "{{seed}}", "steps": 8}}});
-        remplir(&mut g, &demande());
+        remplir(&mut g, &demande().marques());
         assert_eq!(g["3"]["inputs"]["text"], "photo, a red \"boat\" on a lake, sharp");
         assert_eq!(g["4"]["inputs"], json!({"width": 768, "height": 1344}));
         assert_eq!(g["5"]["inputs"], json!({"seed": 42, "steps": 8}));
@@ -463,7 +778,7 @@ mod essais {
     }
 
     /// Un PNG d'un point, pour le faux serveur.
-    fn petit_png() -> Vec<u8> {
+    pub(crate) fn petit_png() -> Vec<u8> {
         let mut octets = Vec::new();
         {
             let mut e = png::Encoder::new(&mut octets, 1, 1);
@@ -474,12 +789,13 @@ mod essais {
         octets
     }
 
-    /// Un faux ComfyUI : il note les demandes reçues et répond comme le vrai, sans carte graphique.
-    fn faux_serveur(recues: Arc<std::sync::Mutex<Vec<String>>>) -> String {
+    /// Un faux ComfyUI, sans carte graphique : il note les demandes reçues et répond ce que `repondre` lui dicte, d'après
+    /// l'adresse demandée et le nombre de fois qu'elle l'a été.
+    pub(crate) fn faux_serveur(recues: Arc<std::sync::Mutex<Vec<String>>>, repondre: impl Fn(&str, usize) -> (&'static str, Vec<u8>) + Send + 'static) -> String {
         let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", ecoute.local_addr().unwrap());
         std::thread::spawn(move || {
-            let mut vus = 0;
+            let mut vus = std::collections::HashMap::<String, usize>::new();
             for flux in ecoute.incoming() {
                 let Ok(mut flux) = flux else { continue };
                 let mut lecteur = BufReader::new(flux.try_clone().unwrap());
@@ -501,20 +817,9 @@ mod essais {
                 let _ = lecteur.read_exact(&mut corps);
                 let chemin = premiere.split_whitespace().nth(1).unwrap_or("").to_string();
                 recues.lock().unwrap().push(format!("{} {}", chemin, String::from_utf8_lossy(&corps)));
-                let (genre, reponse): (&str, Vec<u8>) = if chemin.starts_with("/object_info/") {
-                    ("application/json", json!({"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["premier.safetensors", "second.safetensors"]]}}}}).to_string().into_bytes())
-                } else if chemin == "/prompt" {
-                    ("application/json", json!({"prompt_id": "abc"}).to_string().into_bytes())
-                } else if chemin == "/history/abc" {
-                    vus += 1;
-                    // le premier regard arrive trop tôt : rien encore
-                    let v = if vus < 2 { json!({}) } else { json!({"abc": {"status": {"status_str": "success"}, "outputs": {"7": {"images": [{"filename": "img 1.png", "subfolder": "atelier", "type": "output"}]}}}}) };
-                    ("application/json", v.to_string().into_bytes())
-                } else if chemin.starts_with("/view?") {
-                    ("image/png", petit_png())
-                } else {
-                    ("application/json", b"{}".to_vec())
-                };
+                let fois = vus.entry(chemin.clone()).or_default();
+                *fois += 1;
+                let (genre, reponse) = repondre(&chemin, *fois);
                 let _ = write!(flux, "HTTP/1.1 200 OK\r\nContent-Type: {genre}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reponse.len());
                 let _ = flux.write_all(&reponse);
             }
@@ -522,11 +827,54 @@ mod essais {
         url
     }
 
+    /// Les réponses d'un ComfyUI à qui l'on demande une image.
+    fn reponses_image(chemin: &str, fois: usize) -> (&'static str, Vec<u8>) {
+        let v = match chemin {
+            c if c.starts_with("/view?") => return ("image/png", petit_png()),
+            c if c.starts_with("/object_info/") => json!({"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["premier.safetensors", "second.safetensors"]]}}}}),
+            "/prompt" => json!({"prompt_id": "abc"}),
+            // le premier regard arrive trop tôt : rien encore
+            "/history/abc" if fois > 1 => json!({"abc": {"status": {"status_str": "success"}, "outputs": {"7": {"images": [{"filename": "img 1.png", "subfolder": "atelier", "type": "output"}]}}}}),
+            _ => json!({}),
+        };
+        ("application/json", v.to_string().into_bytes())
+    }
+
+    #[test]
+    fn les_etapes_se_comptent_d_un_tirage_a_l_autre() {
+        let tirage = |de: u32, a: u32| json!({"class_type": "KSamplerAdvanced", "inputs": {"steps": 4, "start_at_step": de, "end_at_step": a}});
+        let mut e = Etapes::de(&json!({"debut": tirage(0, 2), "fin": tirage(2, 4), "vae": {"class_type": "VAELoader", "inputs": {}}}));
+        assert_eq!(e.lire(None), Some((0, 4)));
+        // une barre d'un autre travail (le chargement d'un fichier) ne compte pas
+        assert_eq!(e.lire(Some((7, 30))), Some((0, 4)));
+        let vues = [(0, 2), (1, 2), (2, 2), (0, 2), (1, 2), (2, 2)].map(|b| e.lire(Some(b)).unwrap().0);
+        assert_eq!(vues, [0, 1, 2, 2, 3, 4]);
+        // la fin du premier tirage passée inaperçue entre deux regards
+        let mut e = Etapes::de(&json!({"debut": tirage(0, 2), "fin": tirage(2, 4)}));
+        assert_eq!([(1, 2), (0, 2), (1, 2)].map(|b| e.lire(Some(b)).unwrap().0), [1, 2, 3]);
+        assert_eq!(Etapes::de(&json!({"1": {"class_type": "AutreTirage", "inputs": {"steps": 8}}})).lire(Some((1, 8))), None);
+        assert_eq!(Etapes::de(&graphe_fourni("m", &demande(), 4, 1.0)).lire(Some((3, 4))), Some((3, 4)));
+    }
+
+    #[test]
+    fn une_seule_creation_a_la_fois_sur_un_serveur() {
+        let recues = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut cfg = Config::defaut(std::path::PathBuf::from("."));
+        cfg.image_url = Some(faux_serveur(recues.clone(), reponses_image));
+        let tour = Tour::prendre(&cfg.adresse_images()).unwrap();
+        // refusée avant de toucher à quoi que ce soit, et le tour revient quand le premier travail finit
+        assert_eq!(present(&cfg), Err(deja_au_travail()));
+        assert_eq!(creer(&cfg, &demande(), &Arc::new(AtomicBool::new(false)), &mut |_| {}).err(), Some(deja_au_travail()));
+        assert!(recues.lock().unwrap().is_empty());
+        drop(tour);
+        assert!(present(&cfg).is_ok());
+    }
+
     #[test]
     fn une_image_est_creee_de_bout_en_bout_avec_un_serveur_deja_lance() {
         let recues = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut cfg = Config::defaut(std::path::PathBuf::from("."));
-        cfg.image_url = Some(faux_serveur(recues.clone()));
+        cfg.image_url = Some(faux_serveur(recues.clone(), reponses_image));
         cfg.image_etapes = 4;
         let mut dit = Vec::new();
         let image = creer(&cfg, &demande(), &Arc::new(AtomicBool::new(false)), &mut |t| dit.push(t)).expect("l'image doit arriver");
@@ -552,7 +900,7 @@ mod essais {
         let url = cfg.adresse_images();
         assert!(!repond(&url), "un ComfyUI tourne déjà : l'essai ne doit pas y toucher");
         let debut = Instant::now();
-        let mut m = demarrer(&cfg, &url, &Arc::new(AtomicBool::new(false)), &mut |_| {}).expect("ComfyUI doit démarrer");
+        let mut m = demarrer(&cfg, &url, Travail::Image, &Arc::new(AtomicBool::new(false)), &mut |_| {}).expect("ComfyUI doit démarrer");
         println!("prêt en {} s ; premier modèle : {:?}", debut.elapsed().as_secs(), premier_modele(&url));
         m.arreter();
         std::thread::sleep(Duration::from_secs(2));

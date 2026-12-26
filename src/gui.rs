@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "studio.rs"]
+mod studio;
+
 const FOND: Color32 = Color32::from_rgb(31, 31, 30);
 const FOND_COTE: Color32 = Color32::from_rgb(24, 24, 23);
 const CARTE: Color32 = Color32::from_rgb(42, 42, 40);
@@ -46,6 +49,26 @@ enum Action {
     ChoisirDossier,
     JoindreImage,
     Montrer(String),
+    /// Lire ce film dans le volet du navigateur, ou avec le lecteur de Windows.
+    LireVideo(PathBuf),
+    /// Ouvrir la page « Vidéo » avec cette image.
+    Animer(PathBuf),
+    /// Ouvrir la page « Vidéo », ou revenir à la conversation.
+    Video,
+    /// Choisir l'image de départ de la prochaine vidéo.
+    ImageDeDepart,
+    CreerVideo,
+    ArreterVideo,
+    /// Où ranger les vidéos de cette page.
+    DossierVideos,
+    /// Installer ce qui manque pour faire des vidéos : ComfyUI et un modèle.
+    InstallerVideo,
+    ArreterInstallationVideo,
+    /// Où installer ComfyUI.
+    DossierComfyui,
+    /// Montrer le ComfyUI que la personne a déjà.
+    TrouverComfyui,
+    OuvrirDossier(PathBuf),
     Completer(String),
     Exemple(String),
     /// Le bouton micro (ou F2) : commencer ou finir une dictée.
@@ -92,6 +115,9 @@ pub struct Fenetre {
     maj_cherchee: bool,
     /// Le volet du navigateur, à la place des informations de droite quand il est ouvert.
     navigateur: crate::navigateur::Volet,
+    /// La page « Vidéo », à la place de la conversation quand elle est ouverte.
+    studio: studio::Studio,
+    film_avant: bool,
     /// Les modèles à télécharger, et l'installation en cours.
     catalogue: Arc<Mutex<crate::catalogue::Suivi>>,
     fenetre_modeles: bool,
@@ -163,6 +189,7 @@ fn empreinte(bloc: &Bloc, largeur: f32) -> u64 {
                 Vue::Diff { lignes, .. } => (1usize, lignes.len()).hash(&mut h),
                 Vue::Taches(t) => (2usize, t.len()).hash(&mut h),
                 Vue::Image(c) => (3usize, c).hash(&mut h),
+                Vue::Video { fichier, .. } => (4usize, fichier).hash(&mut h),
             }
         }
     }
@@ -489,6 +516,20 @@ fn texture_image(ctx: &egui::Context, chemin: &std::path::Path) -> Option<egui::
     lue
 }
 
+/// L'affiche d'un film, au plus grande comme `place`, avec le triangle de lecture au milieu.
+fn affiche_de_film(ui: &mut egui::Ui, affiche: &egui::TextureHandle, place: egui::Vec2) -> egui::Response {
+    let taille = affiche.size_vec2();
+    let echelle = (place.x / taille.x.max(1.0)).min(place.y / taille.y.max(1.0)).min(1.0);
+    let image = egui::Image::from_texture(egui::load::SizedTexture::from_handle(affiche)).fit_to_exact_size(taille * echelle).sense(egui::Sense::click());
+    let rep = ui.add(image).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("Lire la vidéo"));
+    let c = rep.rect.center();
+    let r = (rep.rect.width().min(rep.rect.height()) * 0.2).clamp(14.0, 27.0);
+    ui.painter().circle_filled(c, r, Color32::from_black_alpha(if rep.hovered() { 200 } else { 140 }));
+    let coins = [egui::vec2(-0.3, -0.48), egui::vec2(-0.3, 0.48), egui::vec2(0.52, 0.0)].map(|v| c + v * r).to_vec();
+    ui.painter().add(egui::Shape::convex_polygon(coins, Color32::WHITE, egui::Stroke::NONE));
+    rep
+}
+
 fn bloc_code(ui: &mut egui::Ui, code: &str) {
     let cadre = egui::Frame::new()
         .fill(Color32::from_rgb(22, 22, 21))
@@ -682,6 +723,8 @@ impl Fenetre {
             maj: Default::default(),
             maj_cherchee: false,
             navigateur: Default::default(),
+            studio: Default::default(),
+            film_avant: false,
             catalogue: Default::default(),
             fenetre_modeles: false,
             cherche_modele: String::new(),
@@ -780,6 +823,9 @@ impl Fenetre {
 
     fn etat_moteur(&self) -> (String, Color32, Option<String>) {
         let app = &self.app;
+        if app.carte_prise && !app.pret() {
+            return (t!("en pause pendant la vidéo").to_string(), JAUNE, None);
+        }
         if app.pret() {
             return (if app.moteur.is_some() { t!("prêt · lancé par Atelier").to_string() } else { t!("prêt").to_string() }, VERT, None);
         }
@@ -858,6 +904,14 @@ impl Fenetre {
         if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(t!("+  Nouvelle conversation"))).clicked() {
             actions.push(Action::Commande("/nouveau".to_string()));
         }
+        {
+            // la page « Vidéo », à part des conversations ; le bouton dit aussi où en est le film, ou l'installation
+            let (texte, couleur) = self.studio.titre();
+            let bouton = egui::Button::new(RichText::new(texte).color(couleur)).selected(self.studio.ouvert).stroke(egui::Stroke::NONE);
+            if ui.add_sized([ui.available_width(), 30.0], bouton).on_hover_text(t!("Fait un petit film à partir d'une image, sans modèle de texte.")).clicked() {
+                actions.push(Action::Video);
+            }
+        }
         let ouverte = self.app.ouverte.lock().unwrap().clone();
         // un programme extérieur (LM Studio...) n'est pas lancé par Atelier : pas de coche
         let coche = self.app.cfg.externe.is_none();
@@ -915,7 +969,7 @@ impl Fenetre {
                     if self.app.moteur.is_some() && ui.small_button(t!("Arrêter le moteur")).clicked() {
                         actions.push(Action::Commande("/arreter".to_string()));
                     }
-                } else if ui.small_button(t!("Lancer le moteur")).clicked() {
+                } else if !self.app.carte_prise && ui.small_button(t!("Lancer le moteur")).clicked() {
                     actions.push(Action::Commande("/demarrer".to_string()));
                 }
             });
@@ -1145,12 +1199,37 @@ impl Fenetre {
                                 ui.add(egui::Image::from_texture(egui::load::SizedTexture::from_handle(&texture)).fit_to_exact_size(egui::vec2(largeur, largeur * taille.y / taille.x.max(1.0))));
                             });
                         }
-                        if !apercu.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(18.0);
+                            if self.app.cfg.cree_des_images() && ui.small_button(t!("En faire une vidéo")).on_hover_text(t!("Ouvre la page « Vidéo » avec cette image.")).clicked() {
+                                actions.push(Action::Animer(chemin.clone()));
+                            }
+                            if !apercu.is_empty() {
+                                ui.add(egui::Label::new(petit(apercu, SOMBRE)).truncate());
+                            }
+                        });
+                    }
+                    Vue::Video { fichier, affiche } => {
+                        ui.horizontal(ligne);
+                        if let Some(texture) = affiche.as_ref().and_then(|a| texture_image(ui.ctx(), a)) {
                             ui.horizontal(|ui| {
                                 ui.add_space(18.0);
-                                ui.add(egui::Label::new(petit(apercu, SOMBRE)).truncate());
+                                let place = egui::vec2(ui.available_width().clamp(80.0, 460.0), 420.0);
+                                if affiche_de_film(ui, &texture, place).clicked() {
+                                    actions.push(Action::LireVideo(fichier.clone()));
+                                }
                             });
                         }
+                        ui.horizontal(|ui| {
+                            ui.add_space(18.0);
+                            if ui.small_button(t!("Lire la vidéo")).clicked() {
+                                actions.push(Action::LireVideo(fichier.clone()));
+                            }
+                            if ui.small_button(t!("Ouvrir le dossier")).clicked() {
+                                actions.push(Action::Montrer(fichier.display().to_string()));
+                            }
+                            ui.add(egui::Label::new(petit(apercu, SOMBRE)).truncate());
+                        });
                     }
                     Vue::Rien => {
                         ui.horizontal(|ui| {
@@ -1753,6 +1832,9 @@ impl Fenetre {
                 if c.starts_with("/dossier ") {
                     self.listes_lues = None;
                 }
+                if c.starts_with("/dossier ") || c == "/nouveau" {
+                    self.studio.ouvert = false;
+                }
                 self.app.commande(&c);
                 if c.starts_with("/dossier ") {
                     crate::config::retenir_dossier(&self.app.cfg.cwd);
@@ -1760,6 +1842,7 @@ impl Fenetre {
                 self.listes_lues = None;
             }
             Action::Reprendre(fichier) => {
+                self.studio.ouvert = false;
                 if self.app.libre() {
                     let _ = self.app.tx_cmd.send(Cmd::Reprendre(fichier));
                 }
@@ -1910,6 +1993,55 @@ impl Fenetre {
                 explorateur.arg(&p);
                 let _ = explorateur.spawn();
             }
+            Action::LireVideo(film) => {
+                if !(self.app.cfg.navigateur && crate::navigateur::lire_video(&film)) {
+                    // l'explorateur ouvre un fichier avec le programme que la personne a choisi pour ce genre
+                    let _ = std::process::Command::new("explorer").arg(&film).spawn();
+                }
+            }
+            Action::Animer(image) => {
+                self.studio.ouvrir(&self.app.cfg, ctx);
+                self.studio.poser(&[image], ctx);
+            }
+            Action::Video if self.studio.ouvert => self.studio.ouvert = false,
+            Action::Video => self.studio.ouvrir(&self.app.cfg, ctx),
+            Action::ImageDeDepart => {
+                if let Some(f) = rfd::FileDialog::new().set_title(t!("Image de départ")).add_filter(t!("Images"), &crate::videos::GENRES).pick_file() {
+                    self.studio.poser(&[f], ctx);
+                }
+            }
+            Action::CreerVideo => self.studio.lancer(&mut self.app, ctx),
+            Action::ArreterVideo => self.studio.arreter(),
+            Action::DossierVideos => {
+                let actuel = self.studio.dossier();
+                let depart = actuel.ancestors().find(|d| d.is_dir()).unwrap_or(actuel).to_path_buf();
+                if let Some(d) = rfd::FileDialog::new().set_title(t!("Dossier des vidéos")).set_directory(depart).pick_folder() {
+                    self.studio.changer_de_dossier(d);
+                }
+            }
+            Action::InstallerVideo => self.studio.installer(&self.app, ctx),
+            Action::ArreterInstallationVideo => self.studio.arreter_installation(),
+            Action::DossierComfyui => {
+                let depart = self.studio.dossier_comfyui().and_then(|d| d.ancestors().find(|a| a.is_dir()).map(Path::to_path_buf)).unwrap_or_default();
+                if let Some(d) = rfd::FileDialog::new().set_title(t!("Dossier où installer ComfyUI")).set_directory(depart).pick_folder() {
+                    crate::config::retenir_installation_video(Some(&d), None);
+                    self.studio.ouvrir(&self.app.cfg, ctx);
+                }
+            }
+            Action::TrouverComfyui => {
+                let Some(d) = rfd::FileDialog::new().set_title(t!("Dossier de ComfyUI")).pick_folder() else { return };
+                match crate::videos::installation::reconnaitre(&d) {
+                    Some((commande, dossier)) => {
+                        crate::config::retenir_comfyui(&commande, &dossier);
+                        self.app.regler_comfyui(commande, dossier);
+                        self.studio.ouvrir(&self.app.cfg, ctx);
+                    }
+                    None => self.studio.comfyui_inconnu(),
+                }
+            }
+            Action::OuvrirDossier(d) => {
+                let _ = std::process::Command::new("explorer").arg(d).spawn();
+            }
             Action::Completer(c) => {
                 self.texte = format!("{c} ");
                 self.choix_menu = 0;
@@ -1938,6 +2070,25 @@ impl Fenetre {
                 self.dessins = 2;
             }
         }
+        // essai : un film déjà fait (« film.mp4;affiche.png ») dans la conversation
+        if let (true, 1, Ok(film)) = (cfg!(debug_assertions), self.dessins, std::env::var("ATELIER_ESSAI_FILM")) {
+            let (fichier, affiche) = film.split_once(';').map_or((film.as_str(), None), |(f, a)| (f, Some(PathBuf::from(a))));
+            let etat = EtatOutil::Ok;
+            self.app.ajouter(Bloc::Personne("Essai".to_string()));
+            self.app.ajouter(Bloc::Outil { id: "1".into(), resume: "Essai".into(), etat, apercu: "essai".into(), vue: affiche.clone().map_or(Vue::Rien, Vue::Image) });
+            self.app.ajouter(Bloc::Outil { id: "2".into(), resume: "Essai".into(), etat, apercu: "essai".into(), vue: Vue::Video { fichier: fichier.into(), affiche } });
+        }
+        // essai : la page « Vidéo » avec une image de départ et des films déjà faits (« depart.jpg;film.mp4;affiche.png;film.mp4;affiche.png… »)
+        #[cfg(debug_assertions)]
+        if let (1, Ok(essai)) = (self.dessins, std::env::var("ATELIER_ESSAI_PAGE_VIDEO")) {
+            let morceaux: Vec<&str> = essai.split(';').collect();
+            let films = morceaux[1..].chunks(2).map(|p| crate::videos::Film {
+                fichier: p[0].into(), affiche: p.get(1).map(PathBuf::from), description: "Le bateau avance lentement, la brume glisse sur l'eau".into(),
+                secondes: 3.0, largeur: 864, hauteur: 480, modele: "Wan 2.2 14B".into(), faite_en: 312,
+            });
+            self.studio.ouvrir(&self.app.cfg, ctx);
+            self.studio.essai(morceaux[0].into(), films.collect(), &std::env::var("ATELIER_ESSAI_ETAT").unwrap_or_default(), ctx);
+        }
         let recue = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
                 egui::Event::Screenshot { image, .. } => Some(image.clone()),
@@ -1958,6 +2109,7 @@ impl Fenetre {
             })();
             *self.erreur_image.lock().unwrap() = resultat.err();
             self.image = None;
+            self.fermeture = 2;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -1986,222 +2138,20 @@ impl Fenetre {
         }
         self.focus_voulu = true;
     }
-}
 
-impl eframe::App for Fenetre {
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.navigateur.fermer();
+    /// Des fichiers déposés ou collés : l'image de la prochaine vidéo sur la page « Vidéo », sinon des pièces jointes.
+    fn recevoir_fichiers(&mut self, fichiers: Vec<std::path::PathBuf>, ctx: &egui::Context) {
+        if self.studio.ouvert {
+            self.studio.poser(&fichiers, ctx);
+        } else {
+            self.joindre(fichiers);
+        }
     }
 
-    fn update(&mut self, ctx: &egui::Context, cadre: &mut eframe::Frame) {
-        while let Ok(m) = self.app.rx_msg.try_recv() {
-            self.app.recevoir(m);
-            self.listes_lues = self.listes_lues.filter(|_| self.app.occupe);
-        }
-        self.app.surveiller_moteur();
-        // à l'ouverture, une fois : existe-t-il une version plus récente ? Sans bruit si GitHub ne répond pas.
-        if !self.maj_cherchee {
-            self.maj_cherchee = true;
-            if self.app.cfg.verifier_maj {
-                let (etat, ctx) = (self.maj.clone(), ctx.clone());
-                std::thread::spawn(move || {
-                    if let Ok(Some(v)) = crate::maj::chercher() {
-                        let mut e = etat.lock().unwrap();
-                        if *e == crate::maj::Etat::Repos {
-                            *e = crate::maj::Etat::Disponible(v);
-                            drop(e);
-                            ctx.request_repaint();
-                        }
-                    }
-                });
-            }
-        }
-        // un texte que l'appli rend à la personne (« revenir ici », ou un message qui n'a pas pu partir)
-        if !self.app.saisie.car.is_empty() {
-            let rendu = self.app.saisie.texte();
-            self.app.saisie.vider();
-            self.texte = if self.texte.trim().is_empty() { rendu } else { format!("{rendu}\n{}", self.texte) };
-            self.focus_voulu = true;
-        }
-        if self.app.note.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(3)) {
-            self.app.note = None;
-        }
-        if self.app.quitter {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        // la taille de la fenêtre, retenue pour la prochaine fois
-        let (place, hors_norme, ferme) = ctx.input(|i| {
-            let v = i.viewport();
-            (v.inner_rect, v.maximized == Some(true) || v.minimized == Some(true) || v.fullscreen == Some(true), v.close_requested())
-        });
-        if let (Some(r), false) = (place, hors_norme) {
-            self.taille = Some([r.width(), r.height()]);
-        }
-        // fermer pendant un travail : la personne confirme d'abord
-        if ferme {
-            if self.app.occupe && self.fermeture != 2 && self.image.is_none() && !self.app.quitter {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.fermeture = 1;
-            } else {
-                self.retenir_taille();
-            }
-        }
-        if self.fermeture == 1 && !self.app.occupe {
-            self.fermeture = 0;
-        }
-        if self.fermeture == 1 {
-            let mut choix = None;
-            egui::Window::new(t!("Un travail est en cours")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                ui.label(t!("Si vous fermez Atelier maintenant, le travail en cours s'arrête là."));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button(t!("Continuer le travail")).clicked() {
-                        choix = Some(0);
-                    }
-                    if ui.button(t!("Fermer quand même")).clicked() {
-                        choix = Some(2);
-                    }
-                });
-            });
-            if let Some(c) = choix {
-                self.fermeture = c;
-                if c == 2 {
-                    self.retenir_taille();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
-        }
-        // la barre des tâches clignote quand Atelier attend la personne (accord demandé, travail fini) et qu'elle regarde ailleurs
-        let demande = self.app.accord.is_some();
-        if self.image.is_none() && !ctx.input(|i| i.focused) && ((demande && !self.accord_avant) || (self.occupe_avant && !self.app.occupe)) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
-        }
-        self.accord_avant = demande;
-        self.occupe_avant = self.app.occupe;
-        // une conversation effacée, reprise ou ramenée en arrière : les aperçus d'images gardés en mémoire sont libérés
-        if self.app.blocs.len() < self.nb_blocs {
-            ctx.data_mut(|d| d.remove_by_type::<Option<egui::TextureHandle>>());
-            self.recherche_faite = (String::new(), 0);
-        }
-        self.nb_blocs = self.app.blocs.len();
-        // une dictée oubliée s'arrête d'elle-même
-        if matches!(&self.dictee.etat, crate::voix::Etat::Enregistre(debut) if debut.elapsed() > Duration::from_secs(300)) {
-            let _ = self.dictee.basculer(&self.app.cfg);
-        }
-        self.chercher();
-        self.relire_listes();
-        // Des fichiers déposés dans la fenêtre sont joints au message en cours d'écriture.
-        let deposes: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
-        if !deposes.is_empty() {
-            self.joindre(deposes);
-        }
-        // Ctrl+V : une capture d'écran ou des fichiers copiés sont joints comme des fichiers déposés
-        // (du simple texte, lui, est collé par la zone de saisie elle-même). Sans texte dans le presse-papiers,
-        // la fenêtre ne signale pas Ctrl+V : on le demande aussi à Windows (appelé à chaque image, pour suivre la touche).
-        let ctrl_v_windows = crate::presse_papiers::ctrl_v_presse();
-        let coller = ctrl_v_windows
-            || ctx.input(|i| {
-                i.events.iter().any(|e| match e {
-                    egui::Event::Paste(_) => true,
-                    egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } => modifiers.command,
-                    _ => false,
-                })
-            });
-        if coller {
-            match crate::presse_papiers::a_joindre(&crate::config::dossier_appli().join("collages")) {
-                Ok(colles) if !colles.is_empty() => self.joindre(colles),
-                Ok(_) => {}
-                Err(e) => self.app.note = Some((e, Instant::now())),
-            }
-        }
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
-            egui::Area::new(egui::Id::new("depot-de-fichiers")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                egui::Frame::new().fill(CARTE).stroke(egui::Stroke::new(1.5, ACCENT)).corner_radius(12).inner_margin(egui::Margin::symmetric(22, 16)).show(ui, |ui| {
-                    ui.label(RichText::new(t!("Déposez les fichiers pour les joindre à votre message")).size(17.0).color(TEXTE));
-                });
-            });
-        }
-        // le texte dicté s'écrit pendant qu'on parle, au bout de ce qui était déjà écrit
-        if let Some(ev) = self.dictee.relever() {
-            match ev {
-                crate::voix::Evenement::Partiel(t) | crate::voix::Evenement::Final(Ok(t)) => {
-                    // ce que la personne a tapé ou corrigé pendant qu'elle parlait est gardé : le texte dicté se
-                    // remplace lui-même, pas le reste
-                    if self.texte != format!("{}{}", self.avant_dictee, self.dicte) {
-                        self.avant_dictee = match self.texte.strip_suffix(self.dicte.as_str()) {
-                            Some(debut) if !self.dicte.is_empty() => debut.to_string(),
-                            _ if self.texte.is_empty() || self.texte.ends_with(char::is_whitespace) => self.texte.clone(),
-                            _ => format!("{} ", self.texte),
-                        };
-                    }
-                    self.texte = format!("{}{}", self.avant_dictee, t);
-                    self.dicte = t;
-                    if !self.dictee.active() {
-                        self.dicte.clear();
-                        self.focus_voulu = true;
-                    }
-                }
-                crate::voix::Evenement::Final(Err(e)) => {
-                    if self.texte == format!("{}{}", self.avant_dictee, self.dicte) {
-                        self.texte = self.avant_dictee.trim_end().to_string();
-                    }
-                    self.dicte.clear();
-                    self.app.note = Some((e, Instant::now()));
-                }
-            }
-        }
-        let mut actions: Vec<Action> = Vec::new();
-        if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
-            actions.push(Action::Dictee);
-        }
-        if self.app.cfg.navigateur && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::B)) {
-            actions.push(Action::Navigateur);
-        }
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
-            // Ctrl+F : chercher dans la conversation
-            self.recherche.get_or_insert_with(String::new);
-            self.focus_recherche = true;
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            // Échap ferme d'abord ce qui est ouvert ; il n'interrompt le travail que s'il n'y a rien d'autre à fermer
-            let liste_ouverte = ctx.memory(|m| m.any_popup_open());
-            if self.dictee.active() {
-                self.dictee.annuler();
-                if self.texte == format!("{}{}", self.avant_dictee, self.dicte) {
-                    self.texte = self.avant_dictee.trim_end().to_string();
-                }
-                self.dicte.clear();
-            } else if self.fermeture == 1 {
-                self.fermeture = 0;
-            } else if liste_ouverte {
-                // la liste déroulante se ferme d'elle-même
-            } else if self.fenetre_modeles {
-                self.fenetre_modeles = false;
-            } else if self.recherche.is_some() {
-                self.recherche = None;
-                self.focus_voulu = true;
-            } else if self.app.accord.is_some() {
-                actions.push(Action::Accord(Decision::Non));
-            } else if !self.menu().is_empty() {
-                self.texte.clear();
-            } else if self.app.occupe {
-                actions.push(Action::Interrompre);
-            }
-        }
-
-        let cote = egui::Frame::new().fill(FOND_COTE).inner_margin(egui::Margin::symmetric(10, 0));
-        egui::SidePanel::left("gauche").frame(cote).resizable(true).default_width(270.0).width_range(200.0..=420.0).show(ctx, |ui| self.panneau_gauche(ui, &mut actions));
-        self.navigateur.servir(ctx, cadre);
-        if self.navigateur.ouvert {
-            // la page est une fenêtre de Windows posée par-dessus : elle s'efface devant une liste ou une question
-            let cachee = ctx.memory(|m| m.any_popup_open()) || self.fermeture == 1 || self.fenetre_modeles || ctx.input(|i| !i.raw.hovered_files.is_empty());
-            let max = (ctx.screen_rect().width() - 640.0).max(320.0);
-            egui::SidePanel::right("navigateur").frame(egui::Frame::new().fill(FOND_COTE).inner_margin(egui::Margin::symmetric(6, 0))).resizable(true).default_width(max.min(620.0)).width_range(300.0..=max).show(ctx, |ui| self.navigateur.dessiner(ui, cadre, cachee));
-        } else {
-            egui::SidePanel::right("droite").frame(cote).resizable(true).default_width(290.0).width_range(220.0..=440.0).show(ctx, |ui| self.panneau_droit(ui, &mut actions));
-        }
+    /// La conversation : la zone de saisie en bas, le titre et la recherche en haut, la discussion au centre.
+    fn conversation(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let centre = egui::Frame::new().fill(FOND);
-        egui::TopBottomPanel::bottom("bas").frame(centre).show_separator_line(false).show(ctx, |ui| self.bas(ui, &mut actions));
+        egui::TopBottomPanel::bottom("bas").frame(centre).show_separator_line(false).show(ctx, |ui| self.bas(ui, actions));
         egui::TopBottomPanel::top("haut").frame(centre.inner_margin(egui::Margin::symmetric(16, 8))).show(ctx, |ui| {
             // le même nom que dans la liste ; une conversation pas encore enregistrée montre son premier message
             let ouverte = self.app.ouverte.lock().unwrap().clone();
@@ -2266,15 +2216,241 @@ impl eframe::App for Fenetre {
             }
         });
         egui::CentralPanel::default().frame(centre).show(ctx, |ui| {
-            self.discussion(ui, &mut actions);
+            self.discussion(ui, actions);
         });
+    }
+}
+
+impl eframe::App for Fenetre {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.navigateur.fermer();
+    }
+
+    fn update(&mut self, ctx: &egui::Context, cadre: &mut eframe::Frame) {
+        while let Ok(m) = self.app.rx_msg.try_recv() {
+            self.app.recevoir(m);
+            self.listes_lues = self.listes_lues.filter(|_| self.app.occupe);
+        }
+        self.app.surveiller_moteur();
+        // à l'ouverture, une fois : existe-t-il une version plus récente ? Sans bruit si GitHub ne répond pas.
+        if !self.maj_cherchee {
+            self.maj_cherchee = true;
+            if self.app.cfg.verifier_maj {
+                let (etat, ctx) = (self.maj.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    if let Ok(Some(v)) = crate::maj::chercher() {
+                        let mut e = etat.lock().unwrap();
+                        if *e == crate::maj::Etat::Repos {
+                            *e = crate::maj::Etat::Disponible(v);
+                            drop(e);
+                            ctx.request_repaint();
+                        }
+                    }
+                });
+            }
+        }
+        // un texte que l'appli rend à la personne (« revenir ici », ou un message qui n'a pas pu partir)
+        if !self.app.saisie.car.is_empty() {
+            let rendu = self.app.saisie.texte();
+            self.app.saisie.vider();
+            self.texte = if self.texte.trim().is_empty() { rendu } else { format!("{rendu}\n{}", self.texte) };
+            self.focus_voulu = true;
+        }
+        if self.app.note.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(3)) {
+            self.app.note = None;
+        }
+        if self.app.quitter {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        // la taille de la fenêtre, retenue pour la prochaine fois
+        let (place, hors_norme, ferme) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.inner_rect, v.maximized == Some(true) || v.minimized == Some(true) || v.fullscreen == Some(true), v.close_requested())
+        });
+        if let (Some(r), false) = (place, hors_norme) {
+            self.taille = Some([r.width(), r.height()]);
+        }
+        // fermer pendant un travail : la personne confirme d'abord
+        let film = self.studio.occupe();
+        if ferme {
+            if (self.app.occupe || film) && self.fermeture != 2 && self.image.is_none() && !self.app.quitter {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.fermeture = 1;
+            } else {
+                self.retenir_taille();
+            }
+        }
+        if self.fermeture == 1 && !self.app.occupe && !film {
+            self.fermeture = 0;
+        }
+        if self.fermeture == 1 {
+            let mut choix = None;
+            egui::Window::new(t!("Un travail est en cours")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(t!("Si vous fermez Atelier maintenant, le travail en cours s'arrête là."));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button(t!("Continuer le travail")).clicked() {
+                        choix = Some(0);
+                    }
+                    if ui.button(t!("Fermer quand même")).clicked() {
+                        choix = Some(2);
+                    }
+                });
+            });
+            if let Some(c) = choix {
+                self.fermeture = c;
+                if c == 2 {
+                    self.retenir_taille();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        // la barre des tâches clignote quand Atelier attend la personne (accord demandé, travail fini) et qu'elle regarde ailleurs
+        let demande = self.app.accord.is_some();
+        if self.image.is_none() && !ctx.input(|i| i.focused) && ((demande && !self.accord_avant) || (self.occupe_avant && !self.app.occupe) || (self.film_avant && !film)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+        self.accord_avant = demande;
+        self.occupe_avant = self.app.occupe;
+        self.film_avant = film;
+        // une conversation effacée, reprise ou ramenée en arrière : les aperçus d'images gardés en mémoire sont libérés
+        if self.app.blocs.len() < self.nb_blocs {
+            ctx.data_mut(|d| d.remove_by_type::<Option<egui::TextureHandle>>());
+            self.recherche_faite = (String::new(), 0);
+        }
+        self.nb_blocs = self.app.blocs.len();
+        // une dictée oubliée s'arrête d'elle-même
+        if matches!(&self.dictee.etat, crate::voix::Etat::Enregistre(debut) if debut.elapsed() > Duration::from_secs(300)) {
+            let _ = self.dictee.basculer(&self.app.cfg);
+        }
+        self.chercher();
+        self.relire_listes();
+        // Des fichiers déposés dans la fenêtre sont joints au message en cours d'écriture, ou donnent l'image de la vidéo.
+        let deposes: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if !deposes.is_empty() {
+            self.recevoir_fichiers(deposes, ctx);
+        }
+        // Ctrl+V : une capture d'écran ou des fichiers copiés sont joints comme des fichiers déposés
+        // (du simple texte, lui, est collé par la zone de saisie elle-même). Sans texte dans le presse-papiers,
+        // la fenêtre ne signale pas Ctrl+V : on le demande aussi à Windows (appelé à chaque image, pour suivre la touche).
+        let ctrl_v_windows = crate::presse_papiers::ctrl_v_presse();
+        let coller = ctrl_v_windows
+            || ctx.input(|i| {
+                i.events.iter().any(|e| match e {
+                    egui::Event::Paste(_) => true,
+                    egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } => modifiers.command,
+                    _ => false,
+                })
+            });
+        if coller {
+            match crate::presse_papiers::a_joindre(&crate::config::dossier_appli().join("collages")) {
+                Ok(colles) if !colles.is_empty() => self.recevoir_fichiers(colles, ctx),
+                Ok(_) => {}
+                Err(e) => self.app.note = Some((e, Instant::now())),
+            }
+        }
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            egui::Area::new(egui::Id::new("depot-de-fichiers")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Frame::new().fill(CARTE).stroke(egui::Stroke::new(1.5, ACCENT)).corner_radius(12).inner_margin(egui::Margin::symmetric(22, 16)).show(ui, |ui| {
+                    let invite = if self.studio.ouvert { t!("Déposez l'image à animer") } else { t!("Déposez les fichiers pour les joindre à votre message") };
+                    ui.label(RichText::new(invite).size(17.0).color(TEXTE));
+                });
+            });
+        }
+        // le texte dicté s'écrit pendant qu'on parle, au bout de ce qui était déjà écrit
+        if let Some(ev) = self.dictee.relever() {
+            match ev {
+                crate::voix::Evenement::Partiel(t) | crate::voix::Evenement::Final(Ok(t)) => {
+                    // ce que la personne a tapé ou corrigé pendant qu'elle parlait est gardé : le texte dicté se
+                    // remplace lui-même, pas le reste
+                    if self.texte != format!("{}{}", self.avant_dictee, self.dicte) {
+                        self.avant_dictee = match self.texte.strip_suffix(self.dicte.as_str()) {
+                            Some(debut) if !self.dicte.is_empty() => debut.to_string(),
+                            _ if self.texte.is_empty() || self.texte.ends_with(char::is_whitespace) => self.texte.clone(),
+                            _ => format!("{} ", self.texte),
+                        };
+                    }
+                    self.texte = format!("{}{}", self.avant_dictee, t);
+                    self.dicte = t;
+                    if !self.dictee.active() {
+                        self.dicte.clear();
+                        self.focus_voulu = true;
+                    }
+                }
+                crate::voix::Evenement::Final(Err(e)) => {
+                    if self.texte == format!("{}{}", self.avant_dictee, self.dicte) {
+                        self.texte = self.avant_dictee.trim_end().to_string();
+                    }
+                    self.dicte.clear();
+                    self.app.note = Some((e, Instant::now()));
+                }
+            }
+        }
+        let mut actions: Vec<Action> = Vec::new();
+        if !self.studio.ouvert && ctx.input(|i| i.key_pressed(egui::Key::F2)) {
+            actions.push(Action::Dictee);
+        }
+        if self.app.cfg.navigateur && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::B)) {
+            actions.push(Action::Navigateur);
+        }
+        if !self.studio.ouvert && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
+            // Ctrl+F : chercher dans la conversation
+            self.recherche.get_or_insert_with(String::new);
+            self.focus_recherche = true;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            // Échap ferme d'abord ce qui est ouvert ; il n'interrompt le travail que s'il n'y a rien d'autre à fermer
+            let liste_ouverte = ctx.memory(|m| m.any_popup_open());
+            if self.dictee.active() {
+                self.dictee.annuler();
+                if self.texte == format!("{}{}", self.avant_dictee, self.dicte) {
+                    self.texte = self.avant_dictee.trim_end().to_string();
+                }
+                self.dicte.clear();
+            } else if self.fermeture == 1 {
+                self.fermeture = 0;
+            } else if liste_ouverte {
+                // la liste déroulante se ferme d'elle-même
+            } else if self.fenetre_modeles {
+                self.fenetre_modeles = false;
+            } else if self.studio.ouvert {
+                // un film en cours continue : seul son bouton l'arrête
+                self.studio.ouvert = false;
+            } else if self.recherche.is_some() {
+                self.recherche = None;
+                self.focus_voulu = true;
+            } else if self.app.accord.is_some() {
+                actions.push(Action::Accord(Decision::Non));
+            } else if !self.menu().is_empty() {
+                self.texte.clear();
+            } else if self.app.occupe {
+                actions.push(Action::Interrompre);
+            }
+        }
+
+        let cote = egui::Frame::new().fill(FOND_COTE).inner_margin(egui::Margin::symmetric(10, 0));
+        egui::SidePanel::left("gauche").frame(cote).resizable(true).default_width(270.0).width_range(200.0..=420.0).show(ctx, |ui| self.panneau_gauche(ui, &mut actions));
+        self.navigateur.servir(ctx, cadre);
+        if self.navigateur.ouvert {
+            // la page est une fenêtre de Windows posée par-dessus : elle s'efface devant une liste ou une question
+            let cachee = ctx.memory(|m| m.any_popup_open()) || self.fermeture == 1 || self.fenetre_modeles || ctx.input(|i| !i.raw.hovered_files.is_empty());
+            let max = (ctx.screen_rect().width() - 640.0).max(320.0);
+            egui::SidePanel::right("navigateur").frame(egui::Frame::new().fill(FOND_COTE).inner_margin(egui::Margin::symmetric(6, 0))).resizable(true).default_width(max.min(620.0)).width_range(300.0..=max).show(ctx, |ui| self.navigateur.dessiner(ui, cadre, cachee));
+        } else if !self.studio.ouvert {
+            egui::SidePanel::right("droite").frame(cote).resizable(true).default_width(290.0).width_range(220.0..=440.0).show(ctx, |ui| self.panneau_droit(ui, &mut actions));
+        }
+        if self.studio.ouvert {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(FOND)).show(ctx, |ui| self.studio.dessiner(ui, &self.app, &mut actions));
+        } else {
+            self.conversation(ctx, &mut actions);
+        }
         self.fenetre_des_modeles(ctx, &mut actions);
 
         for a in actions {
             self.appliquer(ctx, a);
         }
         self.image_de_controle(ctx);
-        let attente = if self.app.occupe || self.app.en_demarrage() || self.dictee.active() { 80 } else { 300 };
+        let attente = if self.app.occupe || film || self.app.en_demarrage() || self.dictee.active() { 80 } else { 300 };
         ctx.request_repaint_after(Duration::from_millis(attente));
     }
 }
@@ -2293,7 +2469,11 @@ pub fn ouvrir(mut app: App, image: Option<PathBuf>) -> i32 {
         app.surveiller_serveur();
     }
     // la taille de la dernière fois (l'image de contrôle garde toujours la même)
-    let taille = if controle { None } else { taille_retenue() }.unwrap_or([1320.0, 820.0]);
+    let mut taille = if controle { None } else { taille_retenue() }.unwrap_or([1320.0, 820.0]);
+    // essai : la photo d'une fenêtre étroite
+    if let (true, Ok(l)) = (cfg!(debug_assertions) && controle, std::env::var("ATELIER_ESSAI_LARGEUR")) {
+        taille[0] = l.parse().unwrap_or(taille[0]);
+    }
     let mut fenetre = egui::ViewportBuilder::default()
         .with_title("Atelier")
         .with_inner_size(taille)
@@ -2326,7 +2506,7 @@ pub fn ouvrir(mut app: App, image: Option<PathBuf>) -> i32 {
 mod essais {
     use super::*;
 
-    fn fenetre_d_essai(app: App) -> Fenetre {
+    pub(super) fn fenetre_d_essai(app: App) -> Fenetre {
         let mut f = Fenetre::vide(app, None, Default::default());
         f.focus_voulu = false;
         f
@@ -2340,6 +2520,58 @@ mod essais {
             events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, molette), modifiers: Default::default() });
         }
         egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0))), time: Some(*t), events, ..Default::default() }
+    }
+
+    /// Où ce texte est écrit dans l'image dessinée.
+    pub(super) fn ou_est(formes: &[egui::epaint::ClippedShape], cherche: &str) -> Option<egui::Pos2> {
+        fn dans(forme: &egui::Shape, cherche: &str) -> Option<egui::Pos2> {
+            match forme {
+                egui::Shape::Text(t) if t.galley.text() == cherche => Some(t.pos + t.galley.rect.center().to_vec2()),
+                egui::Shape::Vec(v) => v.iter().find_map(|f| dans(f, cherche)),
+                _ => None,
+            }
+        }
+        formes.iter().find_map(|f| dans(&f.shape, cherche))
+    }
+
+    #[test]
+    fn un_film_se_lit_et_une_image_s_anime_d_un_clic() {
+        let ctx = egui::Context::default();
+        super::polices(&ctx);
+        polices(&ctx);
+        style(&ctx);
+        let mut app = App::nouvelle(crate::config::Config::defaut(PathBuf::from(".")));
+        app.cfg.image_url = Some("http://127.0.0.1:9".to_string());
+        let (image, film) = (PathBuf::from("bateau.png"), PathBuf::from("bateau.mp4"));
+        for (id, vue) in [("1", Vue::Image(image.clone())), ("2", Vue::Video { fichier: film.clone(), affiche: None })] {
+            app.ajouter(Bloc::Outil { id: id.into(), resume: "Essai".into(), etat: EtatOutil::Ok, apercu: "bateau · 12 s".into(), vue });
+        }
+        let mut fenetre = fenetre_d_essai(app);
+        let mut t = 0.0;
+        let mut dessiner = |events: Vec<egui::Event>| {
+            t += 1.0 / 60.0;
+            let mut actions = Vec::new();
+            let entree = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0))), time: Some(t), events, ..Default::default() };
+            let sortie = ctx.run(entree, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| fenetre.discussion(ui, &mut actions));
+            });
+            (sortie.shapes, actions)
+        };
+        let mut cliquer = |texte: &str| {
+            (0..5).for_each(|_| drop(dessiner(Vec::new())));
+            let ici = ou_est(&dessiner(Vec::new()).0, texte).unwrap_or_else(|| panic!("« {texte} » n'est pas à l'écran"));
+            let bouton = |pressed| egui::Event::PointerButton { pos: ici, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            dessiner(vec![egui::Event::PointerMoved(ici)]);
+            dessiner(vec![bouton(true)]);
+            dessiner(vec![bouton(false)]).1
+        };
+        assert!(matches!(cliquer(t!("Lire la vidéo")).as_slice(), [Action::LireVideo(f)] if *f == film));
+        assert!(matches!(cliquer(t!("Ouvrir le dossier")).as_slice(), [Action::Montrer(f)] if f == "bateau.mp4"));
+        assert!(matches!(cliquer(t!("En faire une vidéo")).as_slice(), [Action::Animer(f)] if *f == image));
+        // la page « Vidéo » s'ouvre avec cette image ; la conversation et ce qu'on y écrivait ne bougent pas
+        fenetre.texte = "un message commencé".to_string();
+        fenetre.appliquer(&ctx, Action::Animer(image));
+        assert!(fenetre.studio.ouvert && fenetre.texte == "un message commencé");
     }
 
     #[test]

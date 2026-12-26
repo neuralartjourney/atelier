@@ -1048,6 +1048,7 @@ impl Agent {
                     "Write" | "Edit" => tools::resoudre(&self.cfg, args.get("file_path").and_then(Value::as_str).unwrap_or("")).display().to_string(),
                     "Screenshot" | "Click" | "Type" => crate::ecran::detail(nom, args),
                     "Browser" => crate::navigateur::detail(&self.cfg, args),
+                    "GenerateVideo" => crate::videos::detail(&self.cfg, args),
                     _ => args.to_string(),
                 };
                 let decision = f.demander(Demande { resume: resume.to_string(), detail, vue, toujours: toujours.as_ref().map(|(l, _)| l.clone()) });
@@ -1083,11 +1084,37 @@ impl Agent {
             }
             return (self.creer_image(args, f), false);
         }
+        if nom == "GenerateVideo" {
+            if profondeur > 0 || !self.cfg.cree_des_images() {
+                return (Sortie::echec(tm!("La création de vidéos n'est pas disponible ici.")), false);
+            }
+            return (self.creer_video(args, f), false);
+        }
         (tools::executer(&self.cfg, &mut self.etat, &self.http, &self.annule, nom, args), false)
     }
 
-    /// Crée une image avec le moteur d'images. Le modèle de texte lancé par Atelier est arrêté le temps de la
-    /// création (les deux ne tiennent pas ensemble sur la carte graphique), puis relancé avant de rendre la main.
+    /// Prête la carte graphique au moteur d'images : le modèle de texte lancé par Atelier est arrêté le temps du travail
+    /// (les deux ne tiennent pas ensemble), puis relancé avant de rendre la main. Rend le résultat, et ce qu'il faut
+    /// ajouter à la réponse si le modèle de texte n'est pas revenu.
+    fn preter_la_carte<T>(
+        &mut self,
+        f: &mut dyn Facade,
+        travail: impl FnOnce(&Config, &std::sync::Arc<std::sync::atomic::AtomicBool>, &mut dyn FnMut(String)) -> Result<T, String>,
+    ) -> (Result<T, String>, String) {
+        let en_pause = f.liberer_carte();
+        let resultat = travail(&self.cfg, &self.annule, &mut |t| f.emettre(Ev::Avancement(t)));
+        let mut suite = String::new();
+        if en_pause {
+            f.emettre(Ev::Avancement(t!("retour du modèle de texte…").to_string()));
+            f.reprendre_carte();
+            if !self.attendre_le_modele() && !self.annule() {
+                suite = tm!(" Attention : le modèle de texte n'est pas revenu ; la personne peut le relancer avec /demarrer.").to_string();
+            }
+        }
+        (resultat, suite)
+    }
+
+    /// Crée une image avec le moteur d'images.
     fn creer_image(&mut self, args: &Value, f: &mut dyn Facade) -> Sortie {
         let (demande, chemin) = match crate::images::lire_demande(&self.cfg, args) {
             Ok(d) => d,
@@ -1100,16 +1127,7 @@ impl Agent {
         if let Err(e) = crate::images::verifier(&self.cfg) {
             return Sortie::echec(e);
         }
-        let en_pause = f.liberer_carte();
-        let resultat = crate::images::creer(&self.cfg, &demande, &self.annule, &mut |t| f.emettre(Ev::Avancement(t)));
-        let mut suite = String::new();
-        if en_pause {
-            f.emettre(Ev::Avancement(t!("retour du modèle de texte…").to_string()));
-            f.reprendre_carte();
-            if !self.attendre_le_modele() && !self.annule() {
-                suite = tm!(" Attention : le modèle de texte n'est pas revenu ; la personne peut le relancer avec /demarrer.").to_string();
-            }
-        }
+        let (resultat, suite) = self.preter_la_carte(f, |cfg, annule, dire| crate::images::creer(cfg, &demande, annule, dire));
         let image = match resultat {
             Ok(i) => i,
             Err(e) => return Sortie::echec(format!("{e}{suite}")),
@@ -1133,6 +1151,40 @@ impl Agent {
         }
         texte.push_str(&suite);
         Sortie { texte, erreur: false, apercu: t!("{chemin} · {secondes} s", chemin = court, secondes = secondes), vue: Vue::Image(chemin) }
+    }
+
+    /// Crée une vidéo à partir d'une image, avec le même moteur.
+    fn creer_video(&mut self, args: &Value, f: &mut dyn Facade) -> Sortie {
+        let (demande, chemin) = match crate::videos::lire_demande(&self.cfg, args) {
+            Ok(d) => d,
+            Err(e) => return Sortie::echec(e),
+        };
+        if let Some(nom) = crate::moteur::occupant(&self.cfg) {
+            return Sortie::echec(tm!("« {nom} » est ouvert et utilise la carte graphique : aucune vidéo n'a été créée. Dites à la personne de le fermer, puis de redemander.", nom = nom));
+        }
+        if let Err(e) = crate::videos::verifier(&self.cfg, &demande) {
+            return Sortie::echec(e);
+        }
+        let (resultat, suite) = self.preter_la_carte(f, |cfg, annule, dire| crate::videos::creer(cfg, &demande, annule, dire));
+        let video = match resultat {
+            Ok(v) => v,
+            Err(e) => return Sortie::echec(format!("{e}{suite}")),
+        };
+        let crate::videos::Film { fichier, affiche, .. } = match crate::videos::ranger(&demande, &video, &chemin) {
+            Ok(f) => f,
+            Err(e) => return Sortie::echec(format!("{e}{suite}")),
+        };
+        let duree = crate::tools::duree(video.duree.as_secs());
+        let mut texte = tm!(
+            "Vidéo créée et enregistrée : {chemin} ({largeur} × {hauteur} points, {secondes} s de film, graine {graine}, faite en {duree}). La personne la voit dans la conversation et la lit d'un clic. Vous ne pouvez pas la regarder vous-même : demandez-lui ce qu'elle en pense.",
+            chemin = fichier.display(), largeur = video.largeur, hauteur = video.hauteur, secondes = demande.secondes, graine = demande.graine, duree = duree
+        );
+        if !video.modele.is_empty() {
+            texte.push_str(&tm!(" Modèle vidéo : {modele}.", modele = video.modele));
+        }
+        texte.push_str(&suite);
+        let court = tools::chemin_court(&self.cfg, &fichier);
+        Sortie { texte, erreur: false, apercu: format!("{court} · {duree}"), vue: Vue::Video { fichier, affiche } }
     }
 
     /// Attend que le modèle de texte réponde de nouveau. Faux s'il ne revient pas, ou si la personne interrompt.

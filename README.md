@@ -261,7 +261,59 @@ Good to know:
   `permissions` settings does it for good).
 - If a program from the `busy_processes` list is open (a game), no image is created.
 - Image model licenses vary: some forbid commercial use. Read the one that comes with yours.
-- Videos are not supported yet.
+
+## Creating videos from an image (optional)
+
+The "Create a video" button, on the left, opens a separate page that needs no text model: choose an image, write what
+should move (or nothing, for a gentle movement), click "Create the video". The film, an MP4 of 2 to 5 seconds with no
+sound, shows up on the page and plays with one click in the browser panel. It is saved in your Videos folder, under
+`Atelier`; the page lets you choose another one. Nothing leaves your computer.
+
+You can also ask for it in a conversation: attach an image, say what should move, give your approval. The film then goes
+to the `videos` folder of your project, and the page shows it with the others.
+
+The first time, the page offers to install what is needed, in one click:
+[ComfyUI](https://github.com/Comfy-Org/ComfyUI), the free software that makes the films (GPL-3 license), and a
+[Wan 2.2](https://github.com/Wan-Video/Wan2.2) model (Apache 2.0 license). Everything comes from ComfyUI's official pages, on
+GitHub and Hugging Face, and every file is checked. You choose the folder and the model:
+
+| | Wan 2.2 14B, the best one | Wan 2.2 5B, smaller |
+|---|---|---|
+| To download, ComfyUI included | 37 GB | 18 GB |
+| Free space to plan for | 47 GB | 28 GB |
+| Graphics card | tested with 24 GB, and 64 GB of memory | 8 GB or more, according to ComfyUI |
+
+- It takes Windows, and an NVIDIA card, a Radeon RX 7000 or newer, or an Intel Arc. The setup was tested with an AMD card;
+  for NVIDIA and Intel, Atelier takes the official ComfyUI build made for them.
+- You can stop, or close Atelier: the setup resumes where it was. The graphics card is tested before the model is
+  downloaded.
+- Already have ComfyUI? Click "I already have ComfyUI…" and show its folder. Atelier does not install a second one, and
+  replaces none of your files: it adds what is missing to `models`.
+
+To do everything yourself: set up ComfyUI as above, download the files from
+[this repository](https://huggingface.co/Comfy-Org/Wan-2.2/tree/main/split_files), and put them in its `models` folder:
+
+| Folder in `models` | Wan 2.2 14B (35 GB) | Wan 2.2 5B (17 GB) |
+|---|---|---|
+| `diffusion_models` | `wan2.2_i2v_high_noise_14B_fp8_scaled` and `wan2.2_i2v_low_noise_14B_fp8_scaled` | `wan2.2_ti2v_5B_fp16` |
+| `loras` | `wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise` and `…_low_noise` (five times fewer steps) | |
+| `vae` | `wan_2.1_vae` | `wan2.2_vae` |
+| `text_encoders` | `umt5_xxl_fp8_e4m3fn_scaled` | `umt5_xxl_fp8_e4m3fn_scaled` |
+
+Atelier finds the models that are there by itself and takes the 14B if it can. Nothing to set, unless you want to
+change something:
+
+- `video_quality`: the short side of the video, in pixels (480 by default, from 240 to 1080). 720 is sharper and much
+  slower.
+- `video_model`: `"5B"` or `"14B"`, to force one of the two.
+- `video_workflow`: your own ComfyUI workflow in "API" format, for another model. It must contain `{{prompt}}` and
+  `{{image}}`, and may contain `"{{width}}"`, `"{{height}}"`, `"{{frames}}"`, `"{{seconds}}"` and `"{{seed}}"`. It ends
+  with a SaveVideo node.
+
+Good to know: on an RX 7900 XTX, five seconds of film with the 14B took nine minutes, and two seconds with the 5B a little
+under three. The card is fully busy meanwhile; if a text model was running, it is
+stopped then started again, as for an image. An image without text or menus gives a much better film: letters melt as
+soon as they move.
 
 ## Languages
 

@@ -66,6 +66,8 @@ pub enum Vue {
     Taches(Vec<Tache>),
     /// Une image créée, à montrer dans la conversation.
     Image(PathBuf),
+    /// Une vidéo créée, montrée par sa première image.
+    Video { fichier: PathBuf, affiche: Option<PathBuf> },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -260,6 +262,13 @@ pub fn definitions(avec_assistant: bool, ecran: bool, images: bool, navigateur: 
                    "seed": {"type": "integer", "description": tm!("Graine du hasard : la même graine redonne la même image (au hasard par défaut).")},
                    "file_path": {"type": "string", "description": tm!("Où enregistrer l'image, dans le dossier de travail (par défaut : images/ avec un nom tiré de la description).")}}),
             &["prompt"]));
+        d.push(outil("GenerateVideo", tm!("Anime une image : fait une courte vidéo MP4 (de 1 à 5 secondes, sans son) à partir d'une image de départ et de la description du mouvement, avec le moteur d'images de cet ordinateur, puis l'enregistre dans le dossier de travail et la montre à la personne. L'image de départ est un fichier : celui que la personne a joint, une image faite par GenerateImage, ou un autre. Écrivez prompt en anglais, en une à trois phrases : qui ou quoi bouge, comment, et ce que fait la caméra ; inutile de redécrire toute l'image. Sans consigne de la personne, choisissez un mouvement naturel. Une vidéo prend de quelques minutes à un quart d'heure ; pendant ce temps le modèle de texte peut être mis en pause, puis il revient. Une vidéo par appel. La personne doit donner son accord."),
+            json!({"image": {"type": "string", "description": tm!("Le chemin de l'image de départ (PNG, JPEG, WebP, BMP ou GIF).")},
+                   "prompt": {"type": "string", "description": tm!("Ce qui bouge et comment, en anglais.")},
+                   "seconds": {"type": "number", "description": tm!("La durée en secondes (3 par défaut, de 1 à 5). Plus long, plus lent à faire.")},
+                   "seed": {"type": "integer", "description": tm!("Graine du hasard : changez-la pour une autre version (au hasard par défaut).")},
+                   "file_path": {"type": "string", "description": tm!("Où enregistrer la vidéo, dans le dossier de travail (par défaut : videos/ avec un nom tiré de la description).")}}),
+            &["image", "prompt"]));
     }
     if navigateur {
         d.push(outil("Browser", tm!("Utilise le navigateur intégré, que la personne voit à côté de la conversation. open : ouvre url et lit la page. read : relit la page (texte et éléments numérotés). click : clique sur element. type : remplit element avec text (enter pour valider). scroll : descend (text = up pour monter). back : page précédente. screenshot : montre la page en image. Pour une page construite par du JavaScript, essayer un site ou vérifier une page qu'on vient d'écrire ; pour lire un simple texte, WebFetch suffit."),
@@ -293,6 +302,14 @@ fn outil(nom: &str, description: &str, proprietes: Value, requis: &[&str]) -> Va
         "parameters": {"type": "object", "properties": proprietes, "required": requis}}})
 }
 
+/// Une durée en clair : « 45 s », « 4 min 20 s ».
+pub fn duree(secondes: u64) -> String {
+    match (secondes / 60, secondes % 60) {
+        (0, s) => t!("{s} s", s = s),
+        (m, s) => t!("{m} min {s} s", m = m, s = s),
+    }
+}
+
 /// La ligne courte montrée à l'écran pour un appel.
 pub fn resume(cfg: &Config, nom: &str, args: &Value) -> String {
     let fichier = || chaine(args, "file_path").map(|c| chemin_court(cfg, &resoudre(cfg, c))).unwrap_or_default();
@@ -312,6 +329,7 @@ pub fn resume(cfg: &Config, nom: &str, args: &Value) -> String {
         }
         "Agent" => t!("Assistant secondaire({tache})", tache = couper(chaine(args, "description").unwrap_or(""), 60)),
         "GenerateImage" => t!("Image({description})", description = couper(&chaine(args, "prompt").unwrap_or("").replace('\n', " "), 70)),
+        "GenerateVideo" => t!("Vidéo({description})", description = couper(&chaine(args, "prompt").unwrap_or("").replace('\n', " "), 70)),
         "Screenshot" => match chaine(args, "window") {
             Some(f) => t!("Capture d'écran({fenetre})", fenetre = couper(f, 40)),
             None => t!("Capture d'écran").to_string(),
@@ -1515,6 +1533,7 @@ pub fn executer(
             Err(e) => Sortie::echec(e),
         },
         "GenerateImage" => Sortie::echec(tm!("La création d'images n'est pas disponible ici.")),
+        "GenerateVideo" => Sortie::echec(tm!("La création de vidéos n'est pas disponible ici.")),
         "Screenshot" | "Click" | "Type" if !cfg.ecran => Sortie::echec(tm!("Le pilotage de l'écran n'est pas activé. La personne peut l'activer avec le réglage « screen_control » ou l'option --screen, dans la fenêtre d'Atelier.")),
         "Screenshot" if !cfg.lit_les_images() => Sortie::echec(tm!("Le modèle en service ne sait pas lire les images : une capture d'écran ne lui servirait à rien. Dites-le à la personne.")),
         "Screenshot" => match crate::ecran::photographier(chaine(args, "window")) {
@@ -1556,6 +1575,7 @@ pub fn nom_canonique(nom: &str) -> String {
         "agent" | "task" | "subagent" => "Agent",
         "background" | "bash_output" | "shell_output" | "kill_shell" | "background_tasks" => "Background",
         "generateimage" | "generate_image" | "create_image" | "image_generation" | "text_to_image" | "generer_image" => "GenerateImage",
+        "generatevideo" | "generate_video" | "create_video" | "video_generation" | "image_to_video" | "animate_image" | "generer_video" => "GenerateVideo",
         "screenshot" | "capture" | "take_screenshot" => "Screenshot",
         "click" | "mouse_click" | "left_click" | "clic" => "Click",
         "type" | "type_text" | "keyboard" | "key" | "frappe" => "Type",

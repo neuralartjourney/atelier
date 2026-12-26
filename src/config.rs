@@ -104,6 +104,12 @@ pub struct Config {
     pub image_modele: Option<String>,
     pub image_etapes: u32,
     pub image_cfg: f64,
+    /// La création de vidéos à partir d'une image, par le même serveur : un graphe à soi (« video_workflow »), sinon le
+    /// modèle trouvé dans ComfyUI (« video_model » : un morceau de son nom, pour en imposer un) et la finesse du film
+    /// (« video_quality » : 480 par défaut, 720 pour plus fin et bien plus long).
+    pub video_graphe: Option<PathBuf>,
+    pub video_modele: Option<String>,
+    pub video_qualite: u32,
     /// Délais des commandes (millisecondes) et taille de leur sortie renvoyée au modèle (caractères).
     pub shell_delai_defaut_ms: u64,
     pub shell_delai_max_ms: u64,
@@ -147,9 +153,9 @@ pub struct Config {
 
 /// Les réglages qu'un projet ne peut pas poser lui-même : ils lancent un programme, changent l'adresse où part la
 /// conversation, ou retirent des demandes d'accord. Un dossier téléchargé pourrait sinon les contenir.
-const REGLAGES_RESERVES: [&str; 16] = [
+const REGLAGES_RESERVES: [&str; 17] = [
     "engine_command", "engine_cwd", "strata_config", "auto_engine", "external_engine", "base_url", "api_key", "voice_exe", "voice_model",
-    "screen_control", "trusted_projects", "busy_processes", "image_engine_command", "image_engine_cwd", "image_engine_url", "image_workflow",
+    "screen_control", "trusted_projects", "busy_processes", "image_engine_command", "image_engine_cwd", "image_engine_url", "image_workflow", "video_workflow",
 ];
 
 pub fn dossier_utilisateur() -> PathBuf {
@@ -160,7 +166,7 @@ pub fn dossier_utilisateur() -> PathBuf {
 }
 
 impl Config {
-    /// Vrai si la création d'images est réglée : l'outil est alors proposé au modèle.
+    /// Vrai si la création d'images est réglée : les outils d'image et de vidéo sont alors proposés au modèle.
     pub fn cree_des_images(&self) -> bool {
         self.image_cmd.is_some() || self.image_url.is_some()
     }
@@ -372,6 +378,74 @@ pub fn retenir_dossier_telechargement(choix: Option<&Path>) {
     });
 }
 
+/// Le dossier où ComfyUI s'installe et le modèle choisi avec lui (« video_install ») : retenus tant que l'installation n'est pas
+/// finie, pour qu'elle reprenne au même endroit après une coupure.
+pub fn installation_video() -> (Option<PathBuf>, Option<String>) {
+    let v = lire_json(&dossier_appli().join("settings.json")).and_then(|mut v| v.get_mut("video_install").map(Value::take)).unwrap_or_default();
+    let texte = |cle: &str| v.get(cle).and_then(Value::as_str).map(str::to_string);
+    (texte("dir").map(PathBuf::from).filter(|d| d.is_absolute()), texte("model"))
+}
+
+/// Retient l'un ou l'autre, et garde ce qui n'est pas donné.
+pub fn retenir_installation_video(dossier: Option<&Path>, modele: Option<&str>) {
+    let (avant, modele_avant) = installation_video();
+    let (dossier, modele) = (dossier.map(Path::to_path_buf).or(avant), modele.map(str::to_string).or(modele_avant));
+    modifier_reglages(|o| {
+        o.insert("video_install".to_string(), serde_json::json!({ "dir": dossier, "model": modele }));
+    });
+}
+
+pub fn oublier_installation_video() {
+    modifier_reglages(|o| {
+        o.remove("video_install");
+    });
+}
+
+/// Retient comment lancer ComfyUI.
+pub fn retenir_comfyui(commande: &[String], dossier: &Path) {
+    modifier_reglages(|o| {
+        o.insert("image_engine_command".to_string(), serde_json::json!(commande));
+        o.insert("image_engine_cwd".to_string(), Value::String(dossier.to_string_lossy().to_string()));
+    });
+}
+
+/// Le dossier des films de la page « Vidéo » : celui que la personne a choisi (« videos_dir », lu dans ses réglages seulement),
+/// sinon « Atelier » dans son dossier Vidéos.
+pub fn dossier_des_films() -> PathBuf {
+    lire_json(&dossier_appli().join("settings.json"))
+        .and_then(|v| v.get("videos_dir").and_then(Value::as_str).map(PathBuf::from))
+        .filter(|d| d.is_absolute())
+        .unwrap_or_else(|| dossier_videos().unwrap_or_else(|| dossier_utilisateur().join("Videos")).join("Atelier"))
+}
+
+pub fn retenir_dossier_des_films(d: &Path) {
+    retenir_reglage("videos_dir", &d.to_string_lossy());
+}
+
+/// Le dossier Vidéos de la personne, là où Windows le range (elle a pu le déplacer sur un autre disque).
+#[cfg(windows)]
+fn dossier_videos() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Videos, SHGetKnownFolderPath};
+    // Windows rend un texte fini par un zéro, dans une mémoire à lui rendre après l'avoir copié
+    unsafe {
+        let mut texte: *mut u16 = std::ptr::null_mut();
+        let trouve = SHGetKnownFolderPath(&FOLDERID_Videos, 0, std::ptr::null_mut(), &mut texte) >= 0 && !texte.is_null();
+        let chemin = trouve.then(|| {
+            let long = (0..).take_while(|&i| *texte.add(i) != 0).count();
+            PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(texte, long)))
+        });
+        CoTaskMemFree(texte as *const _);
+        chemin
+    }
+}
+
+#[cfg(not(windows))]
+fn dossier_videos() -> Option<PathBuf> {
+    None
+}
+
 /// Retient si Atelier lance le moteur à son ouverture (« auto_engine »).
 pub fn retenir_moteur_auto(oui: bool) {
     modifier_reglages(|o| {
@@ -385,7 +459,11 @@ fn retenir_reglage(cle: &str, valeur: &str) {
     });
 }
 
+/// Les réglages se relisent et se réécrivent d'un bloc : un seul fil à la fois.
+static REGLAGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn modifier_reglages(changer: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+    let _seul = REGLAGES.lock().unwrap_or_else(|e| e.into_inner());
     let dossier = dossier_appli();
     let fichier = dossier.join("settings.json");
     let mut reglages = match lire_json(&fichier) {
@@ -475,6 +553,9 @@ impl Config {
             image_modele: None,
             image_etapes: 20,
             image_cfg: 7.0,
+            video_graphe: None,
+            video_modele: None,
+            video_qualite: 480,
             shell_delai_defaut_ms: crate::tools::DELAI_COMMANDE_DEFAUT_MS,
             shell_delai_max_ms: crate::tools::DELAI_COMMANDE_MAX_MS,
             shell_sortie_max: crate::tools::SORTIE_MAX,
@@ -723,6 +804,15 @@ impl Config {
         }
         if let Some(n) = v.get("image_cfg").and_then(Value::as_f64) {
             self.image_cfg = n.clamp(0.0, 30.0);
+        }
+        if let Some(s) = texte("video_workflow") {
+            self.video_graphe = Some(PathBuf::from(s));
+        }
+        if let Some(s) = texte("video_model") {
+            self.video_modele = Some(s);
+        }
+        if let Some(n) = v.get("video_quality").and_then(Value::as_u64) {
+            self.video_qualite = n.clamp(240, 1080) as u32;
         }
         if let Some(n) = v.get("max_tokens").and_then(Value::as_u64) {
             self.max_tokens = Some(n);

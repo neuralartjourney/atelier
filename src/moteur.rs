@@ -75,6 +75,8 @@ pub struct Moteur {
     job: Option<job::Job>,
     pub debut: Instant,
     pub dernieres: Arc<Mutex<VecDeque<String>>>,
+    /// La ligne que le programme est en train d'écrire : une barre d'avancement s'y réécrit sur place.
+    barre: Arc<Mutex<String>>,
 }
 
 pub enum Depart {
@@ -161,32 +163,54 @@ pub fn sans_fenetre(c: &mut Command) {
     let _ = c;
 }
 
-fn suivre<R: Read + Send + 'static>(tube: R, dernieres: Arc<Mutex<VecDeque<String>>>, journal: Option<Arc<Mutex<std::fs::File>>>, sur: SurLigne) {
+/// Suit ce qu'un programme écrit, ligne par ligne. Une barre d'avancement revient au début de sa ligne pour se réécrire :
+/// `barre` garde son état du moment, et seul le dernier va au journal.
+fn suivre<R: Read + Send + 'static>(tube: R, dernieres: Arc<Mutex<VecDeque<String>>>, barre: Arc<Mutex<String>>, journal: Option<Arc<Mutex<std::fs::File>>>, sur: SurLigne) {
+    let finir = move |ligne: &[u8]| {
+        let ligne = String::from_utf8_lossy(ligne).trim_end().to_string();
+        if ligne.trim().is_empty() {
+            return;
+        }
+        if let Some(j) = &journal {
+            let _ = writeln!(j.lock().unwrap(), "{ligne}");
+        }
+        {
+            let mut d = dernieres.lock().unwrap();
+            if d.len() >= LIGNES_GARDEES {
+                d.pop_front();
+            }
+            d.push_back(ligne.clone());
+        }
+        sur(ligne);
+    };
     std::thread::spawn(move || {
         let mut lecteur = BufReader::new(tube);
-        let mut tampon = Vec::new();
+        let (mut tampon, mut retour) = (Vec::new(), false);
         loop {
-            tampon.clear();
-            match lecteur.read_until(b'\n', &mut tampon) {
-                Ok(0) | Err(_) => return,
-                Ok(_) => {}
-            }
-            let ligne = String::from_utf8_lossy(&tampon).trim_end().to_string();
-            if ligne.trim().is_empty() {
-                continue;
-            }
-            if let Some(j) = &journal {
-                let _ = writeln!(j.lock().unwrap(), "{ligne}");
-            }
-            {
-                let mut d = dernieres.lock().unwrap();
-                if d.len() >= LIGNES_GARDEES {
-                    d.pop_front();
+            let lu = match lecteur.fill_buf() {
+                Ok(o) if !o.is_empty() => o.to_vec(),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                _ => break,
+            };
+            lecteur.consume(lu.len());
+            for o in lu {
+                // « \r\n » finit une ligne ; « \r » suivi d'autre chose la recommence
+                if retour && o != b'\n' {
+                    tampon.clear();
                 }
-                d.push_back(ligne.clone());
+                retour = o == b'\r';
+                match o {
+                    b'\n' => {
+                        finir(&tampon);
+                        tampon.clear();
+                    }
+                    b'\r' => {}
+                    _ => tampon.push(o),
+                }
             }
-            sur(ligne);
+            *barre.lock().unwrap() = String::from_utf8_lossy(&tampon).trim().to_string();
         }
+        finir(&tampon);
     });
 }
 
@@ -243,19 +267,21 @@ pub fn lancer_programme(cmd: &[String], dossier_de_travail: Option<&std::path::P
     let mut enfant = c.spawn()?;
     let job = job::Job::pour(&enfant);
     let dernieres = Arc::new(Mutex::new(VecDeque::new()));
+    let barre = Arc::new(Mutex::new(String::new()));
     let dossier = crate::config::dossier_appli();
     let journal = std::fs::create_dir_all(&dossier)
         .and_then(|_| std::fs::File::create(dossier.join(nom_du_journal)))
         .ok()
         .map(|f| Arc::new(Mutex::new(f)));
     if let Some(s) = enfant.stdout.take() {
-        suivre(s, dernieres.clone(), journal.clone(), sur.clone());
+        // les barres d'avancement s'écrivent sur la sortie d'erreur : celle-ci n'a pas à les effacer
+        suivre(s, dernieres.clone(), Default::default(), journal.clone(), sur.clone());
     }
     if let Some(s) = enfant.stderr.take() {
-        suivre(s, dernieres.clone(), journal, sur.clone());
+        suivre(s, dernieres.clone(), barre.clone(), journal, sur.clone());
     }
     let tube = enfant.stdin.take();
-    Ok(Moteur { enfant, tube, job, debut: Instant::now(), dernieres })
+    Ok(Moteur { enfant, tube, job, debut: Instant::now(), dernieres, barre })
 }
 
 /// Le serveur de Strata qu'Atelier lance lui-même n'écoute que sur cet ordinateur (« --host 127.0.0.1 », même si le
@@ -349,6 +375,17 @@ impl Moteur {
         d.iter().skip(d.len().saturating_sub(n)).cloned().collect::<Vec<_>>().join("\n")
     }
 
+    /// La dernière barre d'avancement écrite (« 25%|██▌ | 1/4 [00:50<02:30, 50.1s/it] ») : étapes faites, étapes en tout.
+    pub fn avancement(&self) -> Option<(u32, u32)> {
+        let lire = |ligne: &str| {
+            let (avant, _) = ligne.split_once(" [")?;
+            let (fait, total) = avant.rsplit(['|', ' ']).next()?.split_once('/')?;
+            Some((fait.parse().ok()?, total.parse().ok()?))
+        };
+        let en_cours = lire(&self.barre.lock().unwrap());
+        en_cours.or_else(|| self.dernieres.lock().unwrap().iter().rev().find_map(|l| lire(l)))
+    }
+
     /// Arrête le moteur : d'abord en le lui demandant, puis de force s'il traîne.
     pub fn arreter(&mut self) {
         if self.tube.take().is_some() {
@@ -408,6 +445,29 @@ mod essais {
         assert_eq!(cle.len(), 64);
         assert!(cle.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)), "clé : {cle}");
         assert_ne!(cle, cle_de_lancement().unwrap(), "chaque lancement doit avoir sa propre clé");
+    }
+
+    /// Les barres que ComfyUI réécrit sur la même ligne, jouées par un petit programme.
+    #[test]
+    #[cfg(windows)]
+    fn une_barre_reecrite_sur_place_donne_l_avancement() {
+        use super::{lancer_programme, Arc, Duration, Instant, SurLigne};
+        let muet: SurLigne = Arc::new(|_| {});
+        let barre = |fait: u32| format!("$e.Write([char]13 + ' {}%|##   | {fait}/4 [00:50<02:30, 50.1s/it]');", fait * 25);
+        let jouer = |fin: String| {
+            let joue = format!("$e = [Console]::Error; $e.WriteLine('Loading 1/9'); {} {} {fin} Start-Sleep 30", barre(0), barre(1));
+            let commande = ["powershell", "-NoProfile", "-Command", &joue].map(String::from);
+            lancer_programme(&commande, None, "faux-moteur.log", false, &muet).unwrap()
+        };
+        for (fin, attendu) in [(String::new(), (1, 4)), (format!("{} $e.WriteLine(); $e.WriteLine('Prompt executed');", barre(4)), (4, 4))] {
+            let mut m = jouer(fin);
+            let limite = Instant::now() + Duration::from_secs(20);
+            while m.avancement() != Some(attendu) {
+                assert!(Instant::now() < limite, "lu : {:?}, voulu : {attendu:?}", m.avancement());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            m.arreter();
+        }
     }
 
     #[test]

@@ -72,6 +72,34 @@ fn en_adresse(chemin: &Path) -> String {
     a
 }
 
+/// Lit un film dans le volet, en boucle. Faux sans fenêtre : le lecteur de Windows prend alors le relais.
+pub fn lire_video(film: &Path) -> bool {
+    let Some((ordres, ctx)) = CANAL.lock().unwrap().clone() else { return false };
+    let page = crate::config::dossier_appli().join("lecteur.html");
+    if std::fs::write(&page, page_du_film(film)).is_err() {
+        return false;
+    }
+    // une adresse neuve à chaque fois : la page est relue même si un autre film y passait
+    let adresse = format!("{}?{}", en_adresse(&page), chrono::Local::now().timestamp_millis());
+    let (reponse, _) = channel();
+    let parti = ordres.send(Ordre { geste: Geste::Aller(adresse), reponse }).is_ok();
+    ctx.request_repaint();
+    parti
+}
+
+/// La page qui montre un film : lui seul, sur fond sombre, avec ses commandes. S'il a du son et que la lecture
+/// automatique en est refusée, il part muet.
+fn page_du_film(film: &Path) -> String {
+    let nom = film.file_name().map(|n| n.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;")).unwrap_or_default();
+    format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>{nom}</title>\
+<style>html,body{{margin:0;height:100%;overflow:hidden;background:#1b1b1a}}video{{display:block;width:100%;height:100%;object-fit:contain}}</style>\
+<video src=\"{adresse}\" autoplay loop controls></video>\
+<script>const v=document.querySelector('video');v.play().catch(()=>{{v.muted=true;v.play()}})</script>",
+        adresse = en_adresse(film)
+    )
+}
+
 /// Le chemin d'une adresse `file:///` (sans partage réseau).
 pub fn chemin_local(adresse: &str) -> Option<PathBuf> {
     let c = adresse.get(..8).filter(|d| d.eq_ignore_ascii_case("file:///")).map(|_| &adresse[8..])?;
@@ -663,9 +691,13 @@ pub fn essai_reel(mut cfg: Config, ctx: eframe::egui::Context) {
         cfg.images_connu = true;
         let libre = AtomicBool::new(false);
         let gestes: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(page_essai).unwrap()).unwrap();
-        for g in gestes {
+        for (n, g) in gestes.into_iter().enumerate() {
             if let Some(s) = g.get("attendre").and_then(Value::as_u64) {
                 std::thread::sleep(Duration::from_secs(s));
+                continue;
+            }
+            if let Some(film) = g.get("film").and_then(Value::as_str) {
+                println!("=== {g}\nlecture lancée : {}", lire_video(Path::new(film)));
                 continue;
             }
             let permis = cible(&cfg, &g);
@@ -673,7 +705,7 @@ pub fn essai_reel(mut cfg: Config, ctx: eframe::egui::Context) {
             println!("=== {g}\n{}", match r {
                 Ok((t, None)) => t,
                 Ok((t, Some(png))) => {
-                    let f = std::env::temp_dir().join("atelier-essai-navigateur.png");
+                    let f = std::env::temp_dir().join(format!("atelier-essai-navigateur-{n}.png"));
                     let _ = std::fs::write(&f, &png);
                     format!("{t}\n{} octets : {}", png.len(), f.display())
                 }
@@ -699,6 +731,13 @@ mod essais {
         for mauvaise in ["javascript:alert(1)", "edge://settings", "ms-settings:x", "file://serveur/partage"] {
             assert!(!adresse_permise(mauvaise), "{mauvaise}");
         }
+    }
+
+    #[test]
+    fn la_page_du_film_porte_son_adresse_et_son_nom() {
+        let p = page_du_film(Path::new("F:\\Mes vidéos\\chat & chien.mp4"));
+        assert!(p.contains("src=\"file:///F:/Mes%20vid%C3%A9os/chat%20%26%20chien.mp4\"") && p.contains("<title>chat &amp; chien.mp4</title>"), "{p}");
+        assert!(p.contains("autoplay loop controls") && !p.contains("{{"), "{p}");
     }
 
     #[test]

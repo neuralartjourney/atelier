@@ -287,20 +287,8 @@ fn sans_fenetre(c: &mut Command) {
 
 /// Mesure la machine : la plus grosse carte graphique, la mémoire vive, la place libre du disque où iront les modèles (`dossier` : les réglages de Strata).
 pub fn mesurer(dossier: Option<&Path>) -> Machine {
-    let donnees = dossier.map(dossier_des_modeles);
-    let existant = donnees.as_deref().and_then(|d| d.ancestors().find(|a| a.is_dir()));
-    let lieu = existant.map(|d| d.to_string_lossy().replace('\'', "''")).unwrap_or_default();
-    let script = format!(
-        "$v=(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{{4d36e968-e325-11ce-bfc1-08002be10318}}\\0*' -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue | ForEach-Object {{ $_.'HardwareInformation.qwMemorySize' }} | Measure-Object -Maximum).Maximum; \
-         $r=(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory; \
-         $l=0; if ('{lieu}') {{ $l=(Get-Item -LiteralPath '{lieu}').PSDrive.Free }}; \"$v;$r;$l\""
-    );
-    let mut c = Command::new("powershell");
-    c.args(["-NoProfile", "-NonInteractive", "-Command", &script]).stdin(Stdio::null()).stderr(Stdio::null());
-    sans_fenetre(&mut c);
-    let sortie = c.output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-    let mut n = sortie.trim().split(';').map(|x| x.trim().parse::<u64>().unwrap_or(0));
-    Machine { vram: n.next().unwrap_or(0), ram: n.next().unwrap_or(0), libre: n.next().unwrap_or(0) }
+    use crate::machine::{carte_graphique, memoire_vive, place_libre};
+    Machine { vram: carte_graphique().map_or(0, |c| c.memoire), ram: memoire_vive(), libre: dossier.map_or(0, |d| place_libre(&dossier_des_modeles(d))) }
 }
 
 /// Le dossier de Strata où se lance son installation, et son programme Python. `strata` est le dossier des réglages.
@@ -423,9 +411,13 @@ pub fn deja_installe(m: &Modele, strata: Option<&Path>) -> bool {
     strata.is_some_and(|s| s.join(&m.reglage).is_file())
 }
 
-fn en_go(octets: u64) -> String {
-    let g = octets as f64 / GO;
-    if g >= 10.0 { format!("{g:.0}") } else { format!("{g:.1}") }
+pub fn en_go(octets: u64) -> String {
+    court(octets as f64 / GO)
+}
+
+/// Un nombre sans fausse précision : une décimale en dessous de dix, aucune au-dessus.
+pub fn court(n: f64) -> String {
+    if n >= 10.0 { format!("{n:.0}") } else { format!("{n:.1}") }
 }
 
 /// Ce qui empêche d'installer ce modèle ici ; rien si tout va.
@@ -459,6 +451,11 @@ fn marque(fichier: &Path) -> PathBuf {
     PathBuf::from(nom)
 }
 
+/// Retire la marque « vérifié » d'un fichier.
+pub fn sans_marque(fichier: &Path) {
+    let _ = std::fs::remove_file(marque(fichier));
+}
+
 fn partiel(fichier: &Path) -> PathBuf {
     let mut nom = fichier.as_os_str().to_os_string();
     nom.push(".partiel");
@@ -476,7 +473,7 @@ fn fini(f: &Fichier, lieu: &Path) -> bool {
 }
 
 /// Les octets déjà sur le disque pour ce fichier (entier ou en cours).
-fn deja_pris(f: &Fichier, lieu: &Path) -> u64 {
+pub fn deja_pris(f: &Fichier, lieu: &Path) -> u64 {
     let fichier = lieu.join(&f.nom);
     if taille(&fichier) == f.octets { f.octets } else { taille(&partiel(&fichier)).min(f.octets) }
 }
@@ -485,7 +482,7 @@ fn reste_a_prendre(m: &Modele, lieu: &Path) -> u64 {
     m.fichiers.iter().map(|f| f.octets - deja_pris(f, lieu)).sum()
 }
 
-fn arrete() -> String {
+pub fn arrete() -> String {
     t!("Téléchargement arrêté. Ce qui est déjà reçu est gardé : il reprendra là.").to_string()
 }
 
@@ -506,8 +503,9 @@ fn empreinte(fichier: &Path, arret: &AtomicBool) -> Result<String, String> {
 }
 
 /// Télécharge un fichier dans `lieu`, en reprenant ce qui est déjà là, puis vérifie son empreinte.
-/// `avance` reçoit le nombre d'octets de ce fichier présents sur le disque.
-fn telecharger(agent: &ureq::Agent, f: &Fichier, lieu: &Path, arret: &AtomicBool, avance: &mut dyn FnMut(u64, bool)) -> Result<(), String> {
+/// `avance` reçoit le nombre d'octets de ce fichier présents sur le disque, et vrai pendant la vérification. Le même nombre une
+/// seconde fois : la connexion est tombée, un nouvel essai va suivre.
+pub fn telecharger(agent: &ureq::Agent, f: &Fichier, lieu: &Path, arret: &AtomicBool, avance: &mut dyn FnMut(u64, bool)) -> Result<(), String> {
     let fichier = lieu.join(&f.nom);
     if fini(f, lieu) {
         avance(f.octets, false);
@@ -527,15 +525,17 @@ fn telecharger(agent: &ureq::Agent, f: &Fichier, lieu: &Path, arret: &AtomicBool
             return Err(arrete());
         }
         let avant = taille(&en_cours);
-        if let Err(e) = prendre(agent, f, &en_cours, arret, avance) {
-            if arret.load(Ordering::Relaxed) {
-                return Err(arrete());
-            }
-            echecs = if taille(&en_cours) > avant { 0 } else { echecs + 1 };
-            if echecs >= 8 {
+        if let Err((reseau, e)) = prendre(agent, f, &en_cours, arret, avance) {
+            echecs = if taille(&en_cours) > avant { 1 } else { echecs + 1 };
+            // une box qui redémarre, un Wi-Fi qui se perd : une dizaine de minutes en tout avant d'abandonner
+            if echecs >= if reseau { 24 } else { 8 } {
                 return Err(t!("Téléchargement interrompu : {e}", e = e).to_string());
             }
-            std::thread::sleep(Duration::from_secs(3));
+            avance(taille(&en_cours), false);
+            let reprise = Instant::now() + Duration::from_secs(if reseau { (3 * echecs).min(30) } else { 3 });
+            while Instant::now() < reprise && !arret.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
     }
     if taille(&en_cours) != f.octets {
@@ -552,34 +552,36 @@ fn telecharger(agent: &ureq::Agent, f: &Fichier, lieu: &Path, arret: &AtomicBool
     Ok(())
 }
 
-/// Une connexion : demande la suite du fichier et l'écrit au bout de ce qui est déjà là.
-fn prendre(agent: &ureq::Agent, f: &Fichier, en_cours: &Path, arret: &AtomicBool, avance: &mut dyn FnMut(u64, bool)) -> Result<(), String> {
+/// Une connexion : demande la suite du fichier et l'écrit au bout de ce qui est déjà là. Une erreur dit si elle vient du réseau :
+/// elle peut alors passer d'elle-même.
+fn prendre(agent: &ureq::Agent, f: &Fichier, en_cours: &Path, arret: &AtomicBool, avance: &mut dyn FnMut(u64, bool)) -> Result<(), (bool, String)> {
+    let ici = |e: std::io::Error| (false, e.to_string());
     let mut fait = taille(en_cours);
     let mut demande = agent.get(&f.url);
     if fait > 0 {
         demande = demande.set("Range", &format!("bytes={fait}-"));
     }
-    let rep = demande.call().map_err(|e| e.to_string())?;
-    let mut sortie = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(en_cours).map_err(|e| e.to_string())?;
+    let rep = demande.call().map_err(|e| (!matches!(e, ureq::Error::Status(400..=407 | 409..=428, _)), e.to_string()))?;
+    let mut sortie = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(en_cours).map_err(ici)?;
     // le serveur a renvoyé le fichier depuis le début : on repart de zéro
     if rep.status() != 206 {
         fait = 0;
-        sortie.set_len(0).map_err(|e| e.to_string())?;
+        sortie.set_len(0).map_err(ici)?;
     }
-    sortie.seek(SeekFrom::Start(fait)).map_err(|e| e.to_string())?;
+    sortie.seek(SeekFrom::Start(fait)).map_err(ici)?;
     let mut lecteur = rep.into_reader();
     let mut tampon = vec![0u8; 1 << 20];
     loop {
         if arret.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let n = lecteur.read(&mut tampon).map_err(|e| e.to_string())?;
+        let n = lecteur.read(&mut tampon).map_err(|e| (true, e.to_string()))?;
         if n == 0 {
-            return if fait >= f.octets { Ok(()) } else { Err(t!("la connexion s'est fermée avant la fin").to_string()) };
+            return if fait >= f.octets { Ok(()) } else { Err((true, t!("la connexion s'est fermée avant la fin").to_string())) };
         }
         // jamais plus que la taille annoncée
         let garde = n.min((f.octets.saturating_sub(fait)) as usize);
-        sortie.write_all(&tampon[..garde]).map_err(|e| e.to_string())?;
+        sortie.write_all(&tampon[..garde]).map_err(ici)?;
         fait += garde as u64;
         avance(fait, false);
         if garde < n || fait >= f.octets {
