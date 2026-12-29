@@ -22,7 +22,8 @@ anything that writes a file, runs a command or goes on the web asks for your app
 - **Download a model in one click.** In that same list, "Download a model…" opens a window with the models tried with
   Atelier (the `catalogue.json` file of this repository), then all those your Strata can install (more than 80 sizes
   with Strata 0.2.40), with their weight, whether they suit your PC, and a search. Strata downloads and prepares the
-  ones of its own list by itself. If it is too old for a model, a button updates it. A click on a tried model downloads it from its author
+  ones of its own list by itself. If it is too old for a model, a button updates it, whether you have Strata's
+  terminal or its app (a Strata you unpacked yourself is updated from its page). A click on a tried model downloads it from its author
   (the download resumes after a cut), checks the checksum of every file, then has Strata prepare it: it then shows
   up among the installed models. A model too large for the graphics card, the memory or the disk, or one that needs
   a newer Strata, says why it cannot be installed. Strata must already be installed, even without any model; if it is
@@ -121,7 +122,7 @@ in `%USERPROFILE%\.atelier\settings.json`:
 3. Type your request at the bottom, then Enter. If the model is still loading, the request leaves as soon as it
    is ready (loading takes from a few dozen seconds to three minutes).
 
-Escape interrupts the work in progress, or answers "No" to an approval request. Typing `/` shows the commands;
+Shift+Enter starts a new line. Escape interrupts the work in progress, or answers "No" to an approval request. Typing `/` shows the commands;
 `/aide` lists them all. `atelier --terminal` opens the same assistant as text in a terminal, and
 `atelier -p "your request"` answers and exits, for scripts.
 
@@ -196,7 +197,7 @@ it. It is also handy to try a page the model has just written (`index.html` in y
 - Reading a site asks for your approval once per site. Clicking and typing is a separate approval, always asked, even in
   "allow everything" mode. "Yes, and don't ask again" remembers that site for the session (`Browser(domain:example.com)`
   and `BrowserAct(domain:example.com)` in the `permissions` settings do it for good). Files of your working folder
-  open without asking.
+  open without asking; a page the model opens cannot show files from outside it.
 - The model never sees or fills in a password field: you type your passwords yourself. If you sign in to a site, the
   model can then read what that site shows you, once you have approved that site.
 - The page runs in WebView2, the Edge engine that comes with Windows, with its own profile

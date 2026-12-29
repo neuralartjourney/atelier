@@ -320,9 +320,9 @@ fn installations_strata(strata: &Path) -> Vec<(PathBuf, PathBuf)> {
             }
         }
     }
-    // …\Strata\install : le programme de Strata Terminal est dans le dossier voisin
+    // …\Strata\install : le programme de Strata est dans un dossier voisin
     if let Some(p) = strata.parent() {
-        lieux.push(p.join("terminal").join("current"));
+        lieux.extend(crate::config::programmes_de_strata(p));
     }
     lieux
         .iter()
@@ -343,6 +343,8 @@ pub fn reconnaitre(montre: &Path) -> Option<PathBuf> {
         .ancestors()
         .take(3)
         .find_map(crate::config::strata_officiel_dans)
+        // l'application de Strata (« …\Programs\Strata ») garde ses réglages dans « …\Strata »
+        .or_else(|| montre.ancestors().take(2).filter_map(|a| a.parent()?.parent()).map(|l| l.join("Strata")).find_map(|b| crate::config::strata_officiel_dans(&b)).filter(|_| montre.ancestors().take(2).any(|a| a.ends_with("Programs/Strata"))))
         .or_else(|| [montre.to_path_buf(), montre.join("terminal")].into_iter().find(|d| strata_utilisable(Some(d))))
 }
 
@@ -734,11 +736,14 @@ const INSTALLEUR_STRATA: &str = "$ErrorActionPreference = 'Stop'; $ProgressPrefe
     try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }; \
     irm -UseBasicParsing -TimeoutSec 120 https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex";
 
-/// Le dossier d'un Strata posé par son installeur, le seul qu'Atelier sait mettre à jour (« …\\Strata » pour « …\\Strata\\install »).
+/// Le dossier d'un Strata posé par son installeur ou par son application, les seuls qu'Atelier sait mettre à jour
+/// (« …\\Strata » pour « …\\Strata\\install »). L'installeur y pose son terminal, qui partage les réglages et les modèles.
 pub fn strata_a_mettre_a_jour(strata: Option<&Path>) -> Option<PathBuf> {
     let strata = strata.filter(|_| cfg!(windows))?;
     let base = strata.parent()?;
-    (crate::config::strata_officiel_dans(base).as_deref() == Some(strata)).then(|| base.to_path_buf())
+    // le programme peut avoir été posé ailleurs : les réglages des modèles disent alors où il est
+    let ailleurs = || strata.file_name().is_some_and(|n| n.eq_ignore_ascii_case("install")) && !strata.join("setup.py").is_file() && !installations_strata(strata).is_empty();
+    (crate::config::strata_officiel_dans(base).as_deref() == Some(strata) || ailleurs()).then(|| base.to_path_buf())
 }
 
 /// Vrai si ce Strata est trop ancien pour ce modèle.
@@ -990,6 +995,47 @@ mod essais {
 
     /// Sur une vraie installation (ATELIER_ESSAI_STRATA) : la liste ; avec ATELIER_ESSAI_OFFICIEL (un id), le début de son
     /// téléchargement, arrêté au bout de ATELIER_ESSAI_SECONDES.
+    /// L'application de Strata (avec sa fenêtre) range son programme ailleurs que l'installeur : Atelier doit la
+    /// reconnaître, proposer sa mise à jour, puis choisir la version la plus récente.
+    #[cfg(windows)]
+    #[test]
+    fn l_application_de_strata_se_met_a_jour_comme_le_terminal() {
+        let local = std::env::temp_dir().join(format!("atelier-essai-appli-strata-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&local);
+        let programme = |d: &Path| {
+            for f in ["serve/server.py", "python/python.exe", "setup.py"] {
+                std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+                std::fs::write(d.join(f), "").unwrap();
+            }
+        };
+        let base = local.join("Strata");
+        let install = base.join("install");
+        std::fs::create_dir_all(&install).unwrap();
+        assert_eq!(strata_a_mettre_a_jour(Some(&install)), None, "aucun programme");
+        // l'application seule
+        let appli = local.join("Programs").join("Strata").join("control");
+        programme(&appli);
+        assert_eq!(strata_a_mettre_a_jour(Some(&install)), Some(base.clone()));
+        assert_eq!(reconnaitre(&appli), Some(install.clone()));
+        assert_eq!(installations_strata(&install).len(), 1);
+        // la mise à jour que l'application s'est faite ; un nom qui sort du dossier n'est pas suivi
+        let versions = base.join("components").join("control");
+        programme(&versions.join("v2"));
+        std::fs::write(versions.join("active.json"), r#"{"folder":"../v2"}"#).unwrap();
+        assert_eq!(installations_strata(&install).len(), 1);
+        std::fs::write(versions.join("active.json"), r#"{"folder":"v2"}"#).unwrap();
+        assert!(installations_strata(&install).iter().any(|(d, _)| d.ends_with("v2")));
+        // après le bouton « Mettre Strata à jour »
+        programme(&base.join("terminal").join("current"));
+        assert_eq!(installations_strata(&install).len(), 3);
+        assert_eq!(strata_a_mettre_a_jour(Some(&install)), Some(base));
+        // un Strata posé à la main reste à sa personne
+        let main = local.join("Outils").join("terminal");
+        programme(&main);
+        assert_eq!(strata_a_mettre_a_jour(Some(&main)), None);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
     #[test]
     #[ignore]
     fn liste_reelle_de_strata() {

@@ -149,6 +149,8 @@ pub struct Config {
     pub externe: Option<String>,
     /// Les réglages du projet qui n'ont pas été suivis, parce qu'ils donneraient du pouvoir à un dossier inconnu.
     pub reglages_ignores: Vec<String>,
+    /// Les fichiers de réglages qui ont une faute, avec ce qu'il faut en dire.
+    pub reglages_illisibles: Vec<String>,
 }
 
 /// Les réglages qu'un projet ne peut pas poser lui-même : ils lancent un programme, changent l'adresse où part la
@@ -187,8 +189,16 @@ impl Config {
     }
 }
 
+// Les essais tournent ensemble : chacun peut avoir son dossier de données, dans son propre fil.
+#[cfg(test)]
+thread_local!(pub static DOSSIER_D_ESSAI: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) });
+
 /// Dossier des données de l'appli (sessions, sauvegardes, réglages).
 pub fn dossier_appli() -> PathBuf {
+    #[cfg(test)]
+    if let Some(d) = DOSSIER_D_ESSAI.with(|d| d.borrow().clone()) {
+        return d;
+    }
     // ATELIER_HOME permet de ranger ces données ailleurs (les essais automatiques s'en servent).
     if let Some(d) = std::env::var_os("ATELIER_HOME").filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
@@ -247,10 +257,24 @@ pub fn dossier_strata(cfg: &Config) -> Option<PathBuf> {
         .or_else(|| std::env::var_os("LOCALAPPDATA").and_then(|l| strata_officiel_dans(&PathBuf::from(l).join("Strata"))))
 }
 
-/// Le dossier des réglages (…\Strata\install) d'un Strata posé par son installeur officiel dans `base`, si son
-/// programme (…\Strata\terminal\current) y est.
+/// Les endroits où Strata range son programme, pour un dossier « …\Strata » : son terminal, la mise à jour qu'il s'est
+/// faite lui-même (nommée par « active.json »), et son application, posée à part dans « …\Programs\Strata ».
+pub fn programmes_de_strata(base: &Path) -> Vec<PathBuf> {
+    let mut lieux = vec![base.join("terminal").join("current")];
+    let versions = base.join("components").join("control");
+    let active = lire_json(&versions.join("active.json")).and_then(|v| v.get("folder").and_then(Value::as_str).map(str::to_string));
+    // un simple nom de dossier, jamais un chemin
+    lieux.extend(active.filter(|n| !n.contains(['/', '\\', ':']) && !n.starts_with('.') && !n.is_empty()).map(|n| versions.join(n)));
+    if base.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Strata")) {
+        lieux.extend(base.parent().map(|p| p.join("Programs").join("Strata").join("control")));
+    }
+    lieux
+}
+
+/// Le dossier des réglages (…\Strata\install) d'un Strata posé dans `base` par son installeur officiel ou par son
+/// application, si son programme y est.
 pub fn strata_officiel_dans(base: &Path) -> Option<PathBuf> {
-    dossier_du_moteur(&base.join("terminal").join("current")).map(|_| base.join("install"))
+    programmes_de_strata(base).iter().any(|p| dossier_du_moteur(p).is_some()).then(|| base.join("install"))
 }
 
 /// Retient où est Strata, montré par la personne.
@@ -259,7 +283,7 @@ pub fn retenir_dossier_strata(d: &Path) {
 }
 
 /// Vrai si aucun modèle n'est encore branché : ni réglage de Strata, ni autre programme, ni adresse choisie.
-fn aucun_modele(cfg: &Config) -> bool {
+pub fn aucun_modele(cfg: &Config) -> bool {
     cfg.externe.is_none() && !cfg.strata_config.is_file() && cfg.base_url == format!("http://127.0.0.1:{PORT_DEFAUT}")
 }
 
@@ -518,6 +542,19 @@ pub fn dossier_du_moteur(cwd: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
     })
 }
 
+/// Ce qu'on dit d'un fichier de réglages qui existe mais ne se lit pas ; rien s'il est absent, vide ou correct.
+fn reglages_illisibles(chemin: &Path) -> Option<String> {
+    let octets = std::fs::read(chemin).ok()?;
+    let texte = String::from_utf8_lossy(&octets);
+    let texte = texte.trim_start_matches('\u{feff}');
+    let e = serde_json::from_str::<Value>(texte).err().filter(|_| !texte.trim().is_empty())?;
+    Some(t!(
+        "Le fichier de réglages {fichier} a une faute à la ligne {ligne} (souvent une virgule ou un guillemet) : aucun de ses réglages n'est suivi, vos interdictions comprises. Corrigez-le, puis rouvrez Atelier.",
+        fichier = chemin.display(),
+        ligne = e.line()
+    ))
+}
+
 fn lire_json(chemin: &Path) -> Option<Value> {
     let texte = std::fs::read_to_string(chemin).ok()?;
     let texte = texte.trim_start_matches('\u{feff}');
@@ -579,6 +616,7 @@ impl Config {
             voix_langue: None,
             externe: None,
             reglages_ignores: Vec::new(),
+            reglages_illisibles: Vec::new(),
         }
     }
 
@@ -610,7 +648,13 @@ impl Config {
             self.effort = e;
         }
         // Le moteur se lance comme le fait Strata : son programme hôte, son serveur, ce réglage et ce port.
-        if let Some((dossier, hote, serveur)) = v.get("cwd").and_then(Value::as_str).map(PathBuf::from).and_then(|d| dossier_du_moteur(&d)) {
+        // Le dossier nommé par le réglage peut avoir disparu (Strata s'est mis à jour) : celui qui l'a remplacé prend le relais.
+        let nomme = v.get("cwd").and_then(Value::as_str).map(PathBuf::from);
+        let remplacants = || {
+            let install = self.strata_config.parent().filter(|_| nomme.is_some() && est_reglage_strata(&self.strata_config));
+            install.and_then(Path::parent).map(programmes_de_strata).unwrap_or_default().iter().find_map(|d| dossier_du_moteur(d))
+        };
+        if let Some((dossier, hote, serveur)) = nomme.as_deref().and_then(dossier_du_moteur).or_else(remplacants) {
             {
                 let port = v.get("port").and_then(Value::as_u64).unwrap_or(PORT_DEFAUT);
                 self.moteur_cmd = Some(vec![
@@ -704,6 +748,7 @@ impl Config {
 
     /// Applique un fichier de réglages de l'appli (global, puis celui du projet).
     pub fn appliquer_reglages(&mut self, chemin: &Path) {
+        self.reglages_illisibles.extend(reglages_illisibles(chemin));
         if let Some(v) = lire_json(chemin) {
             self.appliquer_valeurs(&v);
         }
@@ -715,6 +760,7 @@ impl Config {
         if crate::tools::cle(chemin) == crate::tools::cle(global) {
             return;
         }
+        self.reglages_illisibles.extend(reglages_illisibles(chemin));
         let Some(mut v) = lire_json(chemin) else { return };
         let ici = crate::tools::cle(&self.cwd);
         let de_confiance = lire_json(global)
@@ -740,14 +786,16 @@ impl Config {
         self.appliquer_valeurs(&v);
     }
 
-    /// Ce qu'on dit à la personne quand des réglages du projet n'ont pas été suivis.
+    /// Ce qu'on dit à la personne quand des réglages n'ont pas été suivis.
     pub fn avis_reglages_ignores(&self) -> Option<String> {
-        (!self.reglages_ignores.is_empty()).then(|| {
+        let ignores = (!self.reglages_ignores.is_empty()).then(|| {
             t!(
                 "Ce dossier contient des réglages d'Atelier qui lui donneraient des droits ; ils n'ont pas été suivis : {liste}. Si vous avez confiance en ce dossier, ajoutez-le à « trusted_projects » dans vos propres réglages.",
                 liste = self.reglages_ignores.join(", ")
             )
-        })
+        });
+        let avis: Vec<String> = self.reglages_illisibles.iter().cloned().chain(ignores).collect();
+        (!avis.is_empty()).then(|| avis.join("\n\n"))
     }
 
     fn appliquer_valeurs(&mut self, v: &Value) {

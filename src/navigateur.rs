@@ -48,6 +48,19 @@ pub fn site(adresse: &str) -> String {
     crate::tools::domaine(adresse)
 }
 
+/// Pour une page ouverte par l'assistant : les dossiers dont elle peut montrer les fichiers. Rien pour une page ouverte
+/// par la personne. Sans cette limite, une page écrite par le modèle afficherait (et photographierait) n'importe quel
+/// fichier du PC dans un cadre, sans accord.
+static LIMITE: Mutex<Option<Config>> = Mutex::new(None);
+
+/// Vrai si la page affichée n'a pas le droit de charger cette adresse.
+fn fichier_interdit(adresse: &str) -> bool {
+    if !adresse.get(..5).is_some_and(|d| d.eq_ignore_ascii_case("file:")) {
+        return false;
+    }
+    LIMITE.lock().unwrap().as_ref().is_some_and(|cfg| !chemin_local(adresse).is_some_and(|f| crate::tools::dans_les_dossiers(cfg, &f)))
+}
+
 fn meme_site(a: &str, b: &str) -> bool {
     let net = |s: &str| s.strip_prefix("www.").unwrap_or(s).to_string();
     net(a) == net(b)
@@ -82,6 +95,7 @@ pub fn lire_video(film: &Path) -> bool {
     // une adresse neuve à chaque fois : la page est relue même si un autre film y passait
     let adresse = format!("{}?{}", en_adresse(&page), chrono::Local::now().timestamp_millis());
     let (reponse, _) = channel();
+    *LIMITE.lock().unwrap() = None;
     let parti = ordres.send(Ordre { geste: Geste::Aller(adresse), reponse }).is_ok();
     ctx.request_repaint();
     parti
@@ -217,6 +231,10 @@ pub fn executer(cfg: &Config, args: &Value, permis: &str, annule: &AtomicBool) -
             if !(a.starts_with("http://") || a.starts_with("https://") || chemin_local(&a).is_some()) {
                 return Err(tm!("L'adresse doit commencer par http:// ou https://, ou être un fichier du dossier de travail.").to_string());
             }
+            let mut limite = cfg.clone();
+            // la personne a donné son accord pour un fichier d'ailleurs : la page garde les images rangées avec elle
+            limite.extra_dirs.extend(chemin_local(&a).and_then(|f| f.parent().map(Path::to_path_buf)));
+            *LIMITE.lock().unwrap() = Some(limite);
             ordonner(Geste::Aller(a), annule)?;
             attendre_page(annule)?;
         }
@@ -489,6 +507,7 @@ impl Volet {
                     if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !texte.trim().is_empty() {
                         let a = adresse_tapee(&texte);
                         self.erreur.clear();
+                        *LIMITE.lock().unwrap() = None;
                         if let Err(e) = self.vue(&ctx, cadre).and_then(|v| v.aller(&a)) {
                             self.erreur = e;
                         }
@@ -528,7 +547,8 @@ impl Volet {
 #[cfg(windows)]
 mod vue {
     use super::*;
-    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+    use webview2_com::{take_pwstr, CallDevToolsProtocolMethodCompletedHandler, WebResourceRequestedEventHandler};
     use wry::dpi::{PhysicalPosition, PhysicalSize};
     use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewExtWindows};
 
@@ -542,6 +562,31 @@ mod vue {
 
     fn dire<E: std::fmt::Display>(e: E) -> String {
         t!("Navigateur : {e}", e = e).to_string()
+    }
+
+    /// Refuse à une page ouverte par l'assistant les fichiers qui sont hors des dossiers permis.
+    fn retenir_les_fichiers(web: &WebView) -> windows_core::Result<()> {
+        let (page, atelier) = (web.webview(), web.environment());
+        let juge = WebResourceRequestedEventHandler::create(Box::new(move |_, demande| {
+            let Some(demande) = demande else { return Ok(()) };
+            // Sûr : appels COM depuis le fil de la page ; le texte rendu est pris puis libéré par `take_pwstr`.
+            unsafe {
+                let mut adresse = windows_core::PWSTR::null();
+                demande.Request()?.Uri(&mut adresse)?;
+                if fichier_interdit(&take_pwstr(adresse)) {
+                    let (raison, tete) = (windows_core::HSTRING::from("Forbidden"), windows_core::HSTRING::new());
+                    demande.SetResponse(&atelier.CreateWebResourceResponse(None, 403, &raison, &tete)?)?;
+                }
+            }
+            Ok(())
+        }));
+        let quoi = windows_core::HSTRING::from("file:*");
+        let mut jeton = 0i64;
+        // Sûr : la page est vivante et ce fil est le sien.
+        unsafe {
+            page.AddWebResourceRequestedFilter(&quoi, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+            page.add_WebResourceRequested(&juge, &mut jeton)
+        }
     }
 
     impl Vue {
@@ -579,6 +624,7 @@ mod vue {
                 .with_document_title_changed_handler(move |_| c2.request_repaint())
                 .build_as_child(cadre)
                 .map_err(|e| t!("Le navigateur n'a pas pu s'ouvrir : {e}. Il utilise WebView2, fourni avec Windows 10 et 11.", e = e))?;
+            retenir_les_fichiers(&web).map_err(dire)?;
             Ok(Vue { web, _profil: profil, place: None, visible: false })
         }
 

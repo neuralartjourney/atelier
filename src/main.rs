@@ -167,7 +167,7 @@ fn reglages(o: &Options) -> Result<Config, String> {
         }
     };
     // Windows ajoute « \\?\ » aux chemins complets : on le retire pour l'affichage et les comparaisons.
-    let cwd = PathBuf::from(cwd.to_string_lossy().trim_start_matches("\\\\?\\").to_string());
+    let cwd = tools::sans_prefixe_long(&cwd);
     let mut c = Config::charger(cwd, o.reglage.clone());
     if let Some(a) = &o.adresse {
         c.base_url = a.trim().trim_end_matches('/').to_string();

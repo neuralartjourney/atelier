@@ -256,12 +256,8 @@ impl App {
             _ => {
                 let p = [Span::raw("  ")];
                 let mut corps: Vec<Line<'static>> = Vec::new();
-                let mut explication = false;
-                for ligne in a.demande.detail.lines() {
-                    if ligne.is_empty() {
-                        explication = true;
-                    }
-                    let style = if explication { st(GRIS) } else { st(BLEU) };
+                // la commande d'abord, en entier et d'une seule couleur ; ce que le modèle en dit vient après
+                for (ligne, style) in a.demande.detail.lines().map(|l| (l, st(BLEU))).chain(a.demande.explication.lines().map(|l| (l, st(GRIS)))) {
                     corps.extend(envelopper(&p, &p, vec![Span::styled(ligne.to_string(), style)], larg));
                 }
                 let n = corps.len();

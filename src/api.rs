@@ -291,7 +291,7 @@ pub fn discuter(
     });
 
     let mut r = Reponse::default();
-    let mut fini = false;
+    let (mut fini, mut marque) = (false, false);
     loop {
         if annule.load(Ordering::Relaxed) {
             return Err(ErreurApi::Annule);
@@ -313,6 +313,7 @@ pub fn discuter(
             }
         };
         if donnee == "[DONE]" {
+            marque = true;
             break;
         }
         let Ok(v) = serde_json::from_str::<Value>(&donnee) else { continue };
@@ -396,6 +397,9 @@ pub fn discuter(
     }
     if !fini && r.texte.is_empty() && r.reflexion.is_empty() && r.appels.is_empty() {
         return Err(ErreurApi::Flux(t!("le serveur a fermé la connexion sans rien répondre").to_string()));
+    }
+    if !fini && !marque {
+        return Err(ErreurApi::Flux(t!("la réponse s'est arrêtée en route").to_string()));
     }
     r.appels.retain(|a| !a.nom.is_empty());
     for (i, a) in r.appels.iter_mut().enumerate() {

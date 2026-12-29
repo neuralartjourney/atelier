@@ -146,12 +146,47 @@ pub fn chemin_court(cfg: &Config, chemin: &Path) -> String {
     }
 }
 
+/// Vrai si ce chemin est dans l'un des dossiers permis, pour de vrai : une jonction posée dans le projet ne mène pas ailleurs.
 pub fn dans_les_dossiers(cfg: &Config, chemin: &Path) -> bool {
-    let c = cle(chemin);
-    std::iter::once(&cfg.cwd).chain(cfg.extra_dirs.iter()).any(|d| {
-        let base = cle(d);
+    let dedans = |c: &str, base: &Path| {
+        let base = cle(base);
         c == base || c.starts_with(&format!("{}\\", base.trim_end_matches('\\')))
-    })
+    };
+    let dossiers = || std::iter::once(&cfg.cwd).chain(cfg.extra_dirs.iter());
+    let c = cle(chemin);
+    // d'abord le texte : un partage réseau n'est pas ouvert pour une simple question
+    if !dossiers().any(|d| dedans(&c, d)) {
+        return false;
+    }
+    let reel = cle(&chemin_reel(chemin));
+    dossiers().any(|d| dedans(&reel, &chemin_reel(d)))
+}
+
+/// Retire le « \\\\?\\ » que Windows ajoute aux chemins complets (« \\\\?\\UNC\\serveur » pour un partage réseau).
+pub fn sans_prefixe_long(chemin: &Path) -> PathBuf {
+    let c = chemin.to_string_lossy();
+    match c.strip_prefix("\\\\?\\UNC\\") {
+        Some(r) => PathBuf::from(format!("\\\\{r}")),
+        None => PathBuf::from(c.strip_prefix("\\\\?\\").unwrap_or(&c)),
+    }
+}
+
+/// Le chemin une fois suivis les liens et les jonctions. Ce qui n'existe pas encore est ajouté tel quel ; vide si un lien
+/// ne mène nulle part.
+pub fn chemin_reel(chemin: &Path) -> PathBuf {
+    for a in chemin.ancestors() {
+        if let Ok(r) = std::fs::canonicalize(a) {
+            let r = sans_prefixe_long(&r);
+            return match chemin.strip_prefix(a) {
+                Ok(reste) if !reste.as_os_str().is_empty() => r.join(reste),
+                _ => r,
+            };
+        }
+        if std::fs::symlink_metadata(a).is_ok() {
+            return PathBuf::new();
+        }
+    }
+    chemin.to_path_buf()
 }
 
 fn chaine<'a>(args: &'a Value, nom: &str) -> Option<&'a str> {
@@ -661,7 +696,7 @@ fn copie_de_securite(chemin: &Path, ancien: &[u8]) {
 #[cfg_attr(test, allow(dead_code))]
 pub fn purger_les_copies(cwd: &Path) {
     let limite = Duration::from_secs(COPIES_JOURS * 86_400);
-    for dossier in [crate::config::dossier_appli().join("copies"), cwd.join(".atelier").join("collages")] {
+    for dossier in [crate::config::dossier_appli().join("copies"), crate::config::dossier_appli().join("collages"), cwd.join(".atelier").join("collages")] {
         for e in std::fs::read_dir(dossier).into_iter().flatten().flatten() {
             let vieux = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|d| d.elapsed().ok()).is_some_and(|age| age > limite);
             if vieux && e.file_type().is_ok_and(|t| t.is_file()) {
@@ -1461,24 +1496,30 @@ fn page_web(http: &ureq::Agent, args: &Value) -> Sortie {
 
 // ------------------------------------------------------------------------------------------ étapes
 
-fn taches(etat: &mut EtatOutils, args: &Value) -> Sortie {
+/// La liste d'étapes d'un appel de TodoWrite.
+pub fn lire_taches(args: &Value) -> Result<Vec<Tache>, &'static str> {
     // Certains modèles envoient la liste sous forme de texte JSON : on accepte les deux.
     let liste = match args.get("todos") {
         Some(Value::Array(a)) => a.clone(),
-        Some(Value::String(s)) => match serde_json::from_str::<Vec<Value>>(s) {
-            Ok(l) => l,
-            Err(_) => return Sortie::echec(tm!("todos n'est pas une liste lisible : la liste des étapes n'a pas changé. Envoyez un tableau d'objets {content, status}.")),
-        },
-        _ => return Sortie::echec(tm!("Il manque todos (une liste d'étapes).")),
+        Some(Value::String(s)) => serde_json::from_str::<Vec<Value>>(s)
+            .map_err(|_| tm!("todos n'est pas une liste lisible : la liste des étapes n'a pas changé. Envoyez un tableau d'objets {content, status}."))?,
+        _ => return Err(tm!("Il manque todos (une liste d'étapes).")),
     };
-    let nouvelles: Vec<Tache> = liste
+    Ok(liste
         .iter()
         .filter_map(|t| {
             let texte = t.get("content").and_then(Value::as_str)?.trim().to_string();
             let etat = t.get("status").and_then(Value::as_str).unwrap_or("pending").to_string();
             (!texte.is_empty()).then_some(Tache { texte, etat })
         })
-        .collect();
+        .collect())
+}
+
+fn taches(etat: &mut EtatOutils, args: &Value) -> Sortie {
+    let nouvelles = match lire_taches(args) {
+        Ok(l) => l,
+        Err(e) => return Sortie::echec(e),
+    };
     let faites = nouvelles.iter().filter(|t| t.etat == "completed").count();
     etat.taches = nouvelles.clone();
     Sortie {

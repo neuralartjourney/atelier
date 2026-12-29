@@ -105,24 +105,114 @@ pub struct Permissions {
     pub cites: Vec<String>,
 }
 
-/// Les réglages d'un dépôt git qui font lancer un programme par une simple lecture (« git status », « git diff »).
-const GIT_PIEGES: [&str; 12] =
-    ["fsmonitor", "external", "textconv", "pager", "[filter", "[include", "hookspath", "[alias", "sshcommand", "editor", "askpass", "credential"];
+/// Les réglages d'un dépôt git connus pour ne lancer aucun programme. Tout autre réglage fait demander l'accord : git en
+/// a trop qui lancent quelque chose (« fsmonitor », « diff.x.command », « gpg.program »…) pour les interdire un à un.
+fn reglage_git_sur(section: &str, cle: &str) -> bool {
+    let permis: &[&str] = match section {
+        "core" => &[
+            "repositoryformatversion", "filemode", "bare", "logallrefupdates", "symlinks", "ignorecase", "autocrlf", "eol", "safecrlf", "precomposeunicode",
+            "longpaths", "quotepath", "untrackedcache", "preloadindex", "abbrev", "compression",
+        ],
+        "remote" => &["url", "pushurl", "fetch", "push", "tagopt", "prune", "mirror", "gh-resolved"],
+        "submodule" => &["active", "url", "branch", "ignore"],
+        "extensions" => &["objectformat", "refstorage"],
+        "merge" => &["conflictstyle", "ff", "log", "renames"],
+        "lfs" => &["repositoryformatversion", "access"],
+        "branch" | "user" | "color" | "advice" | "init" | "push" | "pull" | "fetch" | "gc" | "gui" => return true,
+        _ => return false,
+    };
+    permis.contains(&cle)
+}
 
-/// Vrai si les commandes de lecture de git peuvent tourner sans accord dans ce dossier : son dépôt n'a aucun
-/// réglage qui lance un programme. Un dossier reçu d'ailleurs peut en contenir.
+/// Lit un fichier de réglages de git : vrai si chacun de ses réglages est connu pour être sans danger.
+fn config_git_sure(texte: &str) -> bool {
+    let mut section = String::new();
+    let mut suite = false;
+    for ligne in texte.to_lowercase().lines() {
+        // une valeur qui finit par « \\ » continue à la ligne d'après
+        let continue_ici = std::mem::replace(&mut suite, ligne.trim_end().ends_with('\\'));
+        if continue_ici {
+            continue;
+        }
+        let mut l = ligne.trim_start_matches('\u{feff}').trim();
+        if let Some(r) = l.strip_prefix('[') {
+            // [section], [section "nom"], [section.nom] ; un réglage peut suivre sur la même ligne
+            let mut entre = false;
+            let Some(fin) = r.find(|x: char| {
+                if x == '"' {
+                    entre = !entre;
+                }
+                x == ']' && !entre
+            }) else {
+                return false;
+            };
+            section = r[..fin].split(['"', '.', ' ', '\t']).next().unwrap_or("").to_string();
+            l = r[fin + 1..].trim();
+        }
+        if l.is_empty() || l.starts_with(['#', ';']) {
+            continue;
+        }
+        if !reglage_git_sur(&section, l.split(['=', ' ', '\t', '#', ';']).next().unwrap_or("")) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Vrai si les commandes de lecture de git peuvent tourner sans accord dans ce dossier : rien dans son dépôt ne lance
+/// un programme. Un dossier reçu d'ailleurs peut en contenir.
 fn git_sans_piege(cwd: &std::path::Path) -> bool {
-    let Some(depot) = cwd.ancestors().map(|d| d.join(".git")).find(|g| g.exists()) else { return true };
-    if !depot.is_dir() {
+    for d in cwd.ancestors() {
+        let depot = d.join(".git");
+        if !depot.exists() {
+            // un dossier qui est lui-même un dépôt, sans « .git » : git le prend aussi
+            if d.join("HEAD").exists() && d.join("objects").is_dir() {
+                return false;
+            }
+            continue;
+        }
+        if !depot.is_dir() || depot.join("config.worktree").exists() || depot.join("commondir").exists() {
+            return false;
+        }
+        // « git status » récrit l'index, et lance alors ce crochet ; un index en deux morceaux n'est pas lu ici
+        let commence = |dossier: std::path::PathBuf, debut: &str| {
+            std::fs::read_dir(dossier).into_iter().flatten().flatten().any(|e| {
+                let n = e.file_name().to_string_lossy().to_lowercase();
+                n.starts_with(debut) && !n.ends_with(".sample")
+            })
+        };
+        if commence(depot.join("hooks"), "post-index-change") || commence(depot.clone(), "sharedindex.") {
+            return false;
+        }
+        // un dépôt rangé dans celui-ci (mode 160000) a ses propres réglages, que git suit aussi
+        if std::fs::read(depot.join("index")).is_ok_and(|i| i.windows(4).any(|o| o == [0, 0, 0xE0, 0])) {
+            return false;
+        }
+        return match std::fs::read_to_string(depot.join("config")) {
+            Ok(texte) => config_git_sure(&texte),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
+    }
+    true
+}
+
+/// Vrai si ce mot d'une commande ne désigne pas un simple fichier : « Env:JETON », « HKCU:\\… », « FileSystem::C:\\… ».
+/// `cherche` : la commande cherche un texte, où « TODO: » et « Foo::bar » sont ordinaires.
+fn hors_des_fichiers(mot: &str, cherche: bool) -> bool {
+    let m = mot.to_lowercase();
+    let Some(i) = m.find(':') else { return false };
+    let disque = i == 1 && m.starts_with(|c: char| c.is_ascii_alphabetic());
+    if disque && !m[2..].contains(':') {
         return false;
     }
-    match std::fs::read_to_string(depot.join("config")) {
-        Ok(texte) => {
-            let t = texte.to_lowercase();
-            !GIT_PIEGES.iter().any(|p| t.contains(p))
-        }
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    if !cherche {
+        return true;
     }
+    const LECTEURS: [&str; 10] = ["env", "hkcu", "hklm", "cert", "function", "variable", "alias", "wsman", "temp", "filesystem"];
+    let lecteur = m[..i].rsplit(['\\', '/']).next().is_some_and(|n| LECTEURS.contains(&n));
+    let o = m.as_bytes();
+    let chemin = o.windows(3).enumerate().any(|(n, f)| f[0].is_ascii_alphabetic() && f[1] == b':' && matches!(f[2], b'\\' | b'/') && (n == 0 || !o[n - 1].is_ascii_alphanumeric()));
+    lecteur || chemin || m.contains("::\\") || m.contains("::/")
 }
 
 /// Vrai si `texte` nomme ce chemin en entier : « D:\\Photos\\Vacances » ne nomme pas « D:\\Photos ».
@@ -138,8 +228,12 @@ fn nomme(texte: &str, chemin: &str) -> bool {
 /// Vrai si ce chemin commande Atelier ou git : y écrire demande toujours l'accord, même quand les modifications
 /// de fichiers sont acceptées d'avance.
 fn chemin_protege(chemin: &std::path::Path) -> bool {
-    let nom = chemin.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    nom == "atelier.md" || nom == "agents.md" || chemin.components().any(|c| matches!(c.as_os_str().to_string_lossy().to_lowercase().as_str(), ".git" | ".atelier"))
+    // Windows ouvre le même fichier sous « .git. », « .git::$INDEX_ALLOCATION » ou un nom court (« GIT~1 »)
+    let net = |c: &std::ffi::OsStr| c.to_string_lossy().to_lowercase().split(':').next().unwrap_or("").trim_end_matches(['.', ' ']).to_string();
+    [chemin.to_path_buf(), tools::chemin_reel(chemin)].iter().any(|p| {
+        let nom = p.file_name().map(net).unwrap_or_default();
+        nom == "atelier.md" || nom == "agents.md" || p.components().any(|c| matches!(net(c.as_os_str()).as_str(), ".git" | ".atelier"))
+    })
 }
 
 /// Vrai si la commande contient une parenthèse hors des guillemets : PowerShell exécute ce qui est dedans
@@ -197,6 +291,18 @@ pub fn commande_de_lecture(commande: &str) -> bool {
     }
 }
 
+/// Les commandes dont la suite peut tout faire (lancer n'importe quoi, effacer, écraser) : l'accord vaut une fois,
+/// « ne plus demander » n'est pas proposé.
+const JAMAIS_TOUJOURS: [&str; 55] = [
+    "cmd", "powershell", "pwsh", "wsl", "bash", "sh", "start", "start-process", "saps", "invoke-expression", "iex", "invoke-command", "icm", "invoke-item", "ii",
+    "remove-item", "ri", "rm", "del", "erase", "rd", "rmdir", "move-item", "mi", "mv", "move", "rename-item", "ren", "rni", "copy-item", "cp", "copy", "cpi", "xcopy",
+    "robocopy", "set-content", "clear-content", "out-file", "set-item", "remove-itemproperty", "set-itemproperty", "reg", "schtasks", "sc", "sc.exe", "net", "netsh", "taskkill",
+    "stop-process", "kill", "icacls", "takeown", "format", "diskpart", "cscript",
+];
+const JAMAIS_TOUJOURS_A_DEUX: [&str; 14] = [
+    "git push", "git reset", "git clean", "git checkout", "git restore", "git rm", "git branch", "git stash", "git config", "npm publish", "cargo publish", "gh api", "gh repo", "docker run",
+];
+
 /// Les premiers mots d'une commande, pour proposer « ne plus demander pour… ».
 pub fn prefixe_commande(commande: &str) -> Option<String> {
     if !commande_simple(commande) {
@@ -204,10 +310,15 @@ pub fn prefixe_commande(commande: &str) -> Option<String> {
     }
     let mots: Vec<&str> = commande.split_whitespace().collect();
     let premier = *mots.first()?;
-    if A_DEUX_MOTS.contains(&premier.to_lowercase().as_str()) {
-        if let Some(second) = mots.get(1).filter(|m| !m.starts_with('-')) {
-            return Some(format!("{premier} {second}"));
-        }
+    let nu = premier.trim_matches(['"', '\'']).to_lowercase();
+    let nu = nu.rsplit(['\\', '/']).next().unwrap_or("").trim_end_matches(".exe");
+    if JAMAIS_TOUJOURS.contains(&nu) {
+        return None;
+    }
+    if A_DEUX_MOTS.contains(&nu) {
+        // « python -c … », « git -C … » : la suite peut tout faire
+        let second = mots.get(1).filter(|m| !m.starts_with('-'))?;
+        return (!JAMAIS_TOUJOURS_A_DEUX.contains(&format!("{nu} {}", second.to_lowercase()).as_str())).then(|| format!("{premier} {second}"));
     }
     Some(premier.to_string())
 }
@@ -266,25 +377,52 @@ impl Permissions {
     /// interdit de les lire, et plus « libre » si l'un d'eux est hors des dossiers permis.
     fn lecture_par_commande(&self, cfg: &Config, commande: &str) -> Result<bool, Regle> {
         let mut libre = true;
-        for mot in commande.split_whitespace().skip(1) {
+        let mut mots = commande.split_whitespace();
+        let programme = mots.next().unwrap_or("").to_lowercase();
+        if programme == "get-date" {
+            return Ok(true);
+        }
+        let git = programme == "git";
+        let cherche = matches!(programme.as_str(), "select-string" | "findstr");
+        let refus = self.deny.iter().any(|r| r.outil == "Read" && r.motif.is_some());
+        for mot in mots {
             let mot = mot.trim_matches(['"', '\'']);
-            if mot.is_empty() || mot.starts_with('-') {
-                continue;
-            }
-            if mot.contains(['$', '~', '%']) {
-                // une variable ou le dossier personnel : on ne sait pas où cela mène
-                libre = false;
-                continue;
-            }
-            let chemin = tools::resoudre(cfg, mot);
-            if let Some(r) = self.deny.iter().find(|r| r.outil == "Read" && r.motif.is_some() && r.couvre("Read", &chemin.to_string_lossy())) {
-                return Err(r.clone());
-            }
-            if !self.lecture_libre(cfg, &chemin) {
-                libre = false;
+            // « -Path:C:\\x », « --contents=C:\\x » : la valeur collée à l'option est un chemin comme un autre
+            let mot = match mot.strip_prefix('-') {
+                Some(option) => match option.split_once(if git { '=' } else { ':' }) {
+                    Some((_, v)) if !git || v.contains([':', '\\', '/']) => v,
+                    _ => continue,
+                },
+                None => mot,
+            };
+            // « a.txt,C:\\secret.txt » : PowerShell lit les deux
+            for mot in mot.split(',').map(|m| m.trim_matches(['"', '\''])).filter(|m| !m.is_empty()) {
+                if mot.contains(['$', '~', '%']) || (!git && (mot.starts_with('@') || hors_des_fichiers(mot, cherche))) {
+                    // une variable, le dossier personnel, le registre… : on ne sait pas où cela mène
+                    libre = false;
+                    continue;
+                }
+                if refus && mot.contains(['*', '?', '[']) {
+                    // ce motif peut nommer un fichier interdit
+                    libre = false;
+                }
+                // « git show HEAD:.env » lit aussi un fichier
+                let nomme = if git { mot.rsplit_once(':').filter(|(d, _)| d.len() > 1).map_or(mot, |(_, f)| f) } else { mot };
+                let chemin = tools::resoudre(cfg, nomme);
+                if let Some(r) = self.lecture_refusee(&chemin) {
+                    return Err(r.clone());
+                }
+                if !self.lecture_libre(cfg, &chemin) {
+                    libre = false;
+                }
             }
         }
         Ok(libre)
+    }
+
+    /// La règle de refus « Read(…) » qui couvre ce fichier, s'il y en a une.
+    fn lecture_refusee(&self, chemin: &std::path::Path) -> Option<&Regle> {
+        self.deny.iter().find(|r| r.outil == "Read" && r.motif.is_some() && r.couvre("Read", &chemin.to_string_lossy()))
     }
 
     fn cible(cfg: &Config, outil: &str, args: &Value) -> String {
@@ -323,6 +461,9 @@ impl Permissions {
         let cible = Self::cible(cfg, outil, args);
         let parties = if outil == "Shell" { morceaux(&cible) } else { Vec::new() };
         if let Some(r) = self.deny.iter().find(|r| r.couvre(outil, &cible) || parties.iter().any(|m| r.couvre(outil, m))) {
+            return Verdict::Refuse(t!("Refusé par la règle « {regle} » des réglages.", regle = r.texte()));
+        }
+        if let Some(r) = (outil == "Browser").then(|| crate::navigateur::chemin_local(&cible)).flatten().and_then(|f| self.lecture_refusee(&f)) {
             return Verdict::Refuse(t!("Refusé par la règle « {regle} » des réglages.", regle = r.texte()));
         }
         match outil {
@@ -506,6 +647,10 @@ impl Permissions {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "essais_permissions.rs"]
+mod essais_permissions;
 
 #[cfg(test)]
 mod essais {

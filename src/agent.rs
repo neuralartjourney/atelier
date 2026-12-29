@@ -205,7 +205,10 @@ pub fn est_message_personne(m: &Value) -> bool {
 
 pub struct Demande {
     pub resume: String,
+    /// Ce qui sera fait, en entier : la commande, l'adresse, le fichier.
     pub detail: String,
+    /// Ce que le modèle en dit, montré à part : son texte ne doit jamais se confondre avec la commande.
+    pub explication: String,
     pub vue: Vue,
     pub toujours: Option<String>,
 }
@@ -248,6 +251,52 @@ pub struct Agent {
     refus_secondaire: bool,
     /// L'avis « taille de mémoire supposée » a déjà été donné pour ce modèle.
     avis_memoire: String,
+    /// L'avis « ce modèle a peu de mémoire » a déjà été donné pour cette taille.
+    avis_petite_memoire: u64,
+    /// En dessous de ce nombre de jetons, un nouveau résumé ne servirait à rien : le précédent vient d'être fait.
+    palier: u64,
+    /// L'échec de l'enregistrement a été dit : il n'est pas répété à chaque étape.
+    sauvegarde_ratee: bool,
+}
+
+/// En dessous, les consignes et les outils prennent une grande part de la mémoire : la personne est prévenue.
+const MEMOIRE_CONFORTABLE: u64 = 16_384;
+/// Rappels d'affilée quand le modèle écrit un appel d'outil illisible dans sa réponse.
+const APPELS_ILLISIBLES_MAX: u32 = 2;
+
+/// Un message qui relance le travail sans rien demander de neuf (« continue », « oui ») : la demande reste la précédente.
+fn est_une_relance(texte: &str) -> bool {
+    let t = texte.trim().trim_end_matches(['.', '!', '?', '…', ' ']).to_lowercase().replace('’', "'");
+    [
+        "continue", "continuez", "continues", "continue stp", "continuez svp", "vas-y", "vas y", "allez", "allez-y", "go", "go on", "keep going", "carry on", "proceed", "reprends", "reprenez", "poursuis",
+        "poursuivez", "la suite", "suite", "ok", "ok continue", "d'accord", "oui", "oui continue", "yes", "yes continue", "resume", "weiter", "mach weiter", "ja", "continúa", "continua", "sigue", "sí", "si",
+        "prossegui", "continuar", "sim", "doorgaan", "ga door", "kontynuuj", "devam", "devam et", "продолжай", "продолжи", "да", "続けて", "继续", "계속",
+    ]
+    .contains(&t.as_str())
+}
+
+/// Le début fixe d'une phrase à trous, dans la langue en cours : tout ce qui précède la valeur.
+fn debut_fixe(phrase: String) -> String {
+    phrase.split('\u{1}').next().unwrap_or("").to_string()
+}
+
+/// La dernière vraie demande de la personne : dans la conversation, ou recopiée mot pour mot dans le dernier résumé.
+fn demande_precedente(messages: &[Value]) -> Option<String> {
+    let titre = debut_fixe(tm!("\n\n# La demande en cours de la personne, mot pour mot\n{demande}", demande = "\u{1}"));
+    let fins = [
+        debut_fixe(tm!("\n\n# La liste des étapes (TodoWrite)\n{liste}", liste = "\u{1}")),
+        debut_fixe(tm!("\n\n[L'historique complet est dans le fichier {fichier} : le lire avec Read si un détail manque.]", fichier = "\u{1}")),
+    ];
+    let commande = debut_fixe(t!("[La personne a lancé elle-même cette commande : {commande}]\n[Sortie]\n", commande = "\u{1}"));
+    messages.iter().rev().find_map(|m| {
+        let t = session::texte_de(&m["content"]);
+        if est_message_personne(m) {
+            return (!est_une_relance(&t) && !t.starts_with(&commande)).then_some(t);
+        }
+        let suite = t.split_once(&titre).filter(|_| m["role"] == "user")?.1;
+        let fin = fins.iter().filter_map(|f| suite.find(f.as_str())).min().unwrap_or(suite.len());
+        Some(suite[..fin].trim().to_string()).filter(|d| !d.is_empty())
+    })
 }
 
 fn consigne_resume() -> &'static str {
@@ -409,6 +458,15 @@ fn joindre_images(cfg: &Config, texte: &str) -> (Value, Vec<String>) {
 /// Le message tel qu'il part au modèle : chaque image y est annoncée par une ligne de texte. Sans elle, un modèle qui ne
 /// voit que les chemins écrits par la personne croit parfois n'avoir rien reçu. La conversation gardée n'est pas changée.
 fn etiqueter_images(m: &Value) -> Value {
+    let mut m = etiqueter(m);
+    // une marque pour l'écran (l'action a échoué) : le serveur ne la connaît pas
+    if let Some(o) = m.as_object_mut() {
+        o.remove("echec");
+    }
+    m
+}
+
+fn etiqueter(m: &Value) -> Value {
     let est_image = |p: &Value| p.get("image_url").is_some();
     let Some(parties) = m.get("content").and_then(Value::as_array).filter(|p| p.iter().any(est_image)) else { return m.clone() };
     let total = parties.iter().filter(|p| est_image(p)).count();
@@ -559,6 +617,9 @@ impl Agent {
             fichiers_memoire: memoire,
             refus_secondaire: false,
             avis_memoire: String::new(),
+            avis_petite_memoire: 0,
+            palier: 0,
+            sauvegarde_ratee: false,
             cfg,
         }
     }
@@ -567,10 +628,37 @@ impl Agent {
         self.annule.load(Ordering::Relaxed)
     }
 
+    /// Garde la conversation sur le disque, et dit ce qui ne va pas : un disque plein ne doit pas se découvrir à la
+    /// prochaine ouverture.
+    fn enregistrer(&mut self, messages: &[Value], f: &mut dyn Facade) {
+        match self.session.sauver(messages) {
+            Ok(a_part) => {
+                self.sauvegarde_ratee = false;
+                if a_part {
+                    f.emettre(Ev::Info(t!("Cette conversation a changé dans une autre fenêtre d'Atelier : l'autre version est gardée, et celle-ci continue dans une conversation à part, sous le même nom.").to_string()));
+                }
+            }
+            Err(e) => {
+                if !std::mem::replace(&mut self.sauvegarde_ratee, true) {
+                    f.emettre(Ev::Erreur(t!("La conversation n'a pas pu être enregistrée ({e}). Vérifiez la place libre sur le disque : si vous fermez Atelier maintenant, la suite sera perdue.", e = e)));
+                }
+            }
+        }
+    }
+
+    /// Enregistre la conversation telle qu'elle est.
+    pub fn enregistrer_tout(&mut self, f: &mut dyn Facade) {
+        let messages = std::mem::take(&mut self.messages);
+        self.enregistrer(&messages, f);
+        self.messages = messages;
+    }
+
     pub fn effacer(&mut self) {
         self.messages.clear();
         self.etat = EtatOutils::default();
         self.dernier_usage = None;
+        self.palier = 0;
+        self.demandes.clear();
         self.session = Session::nouvelle(&self.cfg.cwd);
         self.fichiers_memoire = fichiers_memoire(&self.cfg);
         self.systeme = consignes(&self.cfg, &self.fichiers_memoire);
@@ -588,17 +676,23 @@ impl Agent {
             .filter(|(_, m)| est_message_personne(m))
             .map(|(i, m)| (i, session::texte_de(&m["content"])))
             .collect();
-        let voulu = texte.trim();
+        // le texte sans la marque d'une image jointe ; une commande lancée par la personne s'affiche « !commande »
+        let net = |t: &str| t.replace(t!("[image]"), "").trim().to_string();
+        let voulu = net(texte);
+        let lancee = voulu.strip_prefix('!').map(|c| debut_fixe(t!("[La personne a lancé elle-même cette commande : {commande}]\n[Sortie]\n", commande = format!("{}]\u{1}", c.trim()))));
+        let le_meme = |t: &str| net(t) == voulu || lancee.as_deref().is_some_and(|l| t.starts_with(l));
+        // Après un résumé, l'écran montre encore des messages que le modèle n'a plus : leur rang ne veut plus rien dire,
+        // seul le texte compte. Un message introuvable ne coupe rien.
         let choisi = points
             .get(rang.checked_sub(1)?)
-            .filter(|(_, t)| voulu.is_empty() || t.trim() == voulu)
-            .or_else(|| points.iter().rev().find(|(_, t)| !voulu.is_empty() && t.trim() == voulu))
-            .or_else(|| points.get(rang - 1))?
+            .filter(|(_, t)| voulu.is_empty() || le_meme(t))
+            .or_else(|| points.iter().rev().find(|(_, t)| !voulu.is_empty() && le_meme(t)))?
             .clone();
         // la conversation entière, gardée telle quelle avant de couper
         if !self.messages.is_empty() {
             let copie = self.session.fichier.with_file_name(format!("{}-avant-rembobinage-{}.jsonl", self.session.id, session::horodatage()));
-            Session::reprise(&copie, &self.cfg.cwd).sauver(&self.messages);
+            // sans cette copie, couper perdrait la suite pour de bon
+            Session::reprise(&copie, &self.cfg.cwd).sauver(&self.messages).ok()?;
         }
         // le texte rendu à la personne est celui qu'elle a écrit, sans la marque « [image] » ajoutée pour l'affichage
         let rendu = match &self.messages[choisi.0]["content"] {
@@ -607,11 +701,13 @@ impl Agent {
         };
         self.messages.truncate(choisi.0);
         self.dernier_usage = None;
+        self.palier = 0;
+        self.demandes.clear();
         if self.messages.is_empty() {
             // rien avant ce message : on repart d'une conversation neuve (l'ancienne reste dans sa copie)
             self.effacer();
         } else {
-            self.session.sauver(&self.messages);
+            let _ = self.session.sauver(&self.messages);
         }
         Some(rendu)
     }
@@ -621,6 +717,8 @@ impl Agent {
         self.messages = messages;
         self.etat = EtatOutils::default();
         self.dernier_usage = None;
+        self.palier = 0;
+        self.demandes.clear();
         self.session = Session::reprise(fichier, &self.cfg.cwd);
         true
     }
@@ -692,19 +790,38 @@ impl Agent {
                 liste = ecartees.join(", ")
             )));
         }
+        if (1..MEMOIRE_CONFORTABLE).contains(&self.cfg.max_context) && self.avis_petite_memoire != self.cfg.max_context {
+            self.avis_petite_memoire = self.cfg.max_context;
+            f.emettre(Ev::Info(t!(
+                "Ce modèle n'a que {n} jetons de mémoire : il devra souvent résumer la conversation et en perdra des détails. Réglez-en au moins {conseil} si votre carte graphique le permet.",
+                n = self.cfg.max_context,
+                conseil = MEMOIRE_CONFORTABLE
+            )));
+        }
         let mut messages = std::mem::take(&mut self.messages);
         let avant = messages.len();
-        self.demandes = vec![texte.to_string()];
+        if !est_une_relance(texte) {
+            self.demandes = vec![texte.to_string()];
+        } else if self.demandes.is_empty() {
+            self.demandes = vec![demande_precedente(&messages).unwrap_or_else(|| texte.to_string())];
+        }
         self.perms.lock().unwrap().citer(texte);
         messages.push(json!({"role": "user", "content": contenu}));
+        // sur le disque avant la réponse : une coupure de courant ne perd pas ce que la personne vient d'écrire
+        let nouvelle = !self.session.fichier.exists();
+        self.enregistrer(&messages, f);
         let resultat = self.boucle(&mut messages, f, 0);
-        if resultat.is_err() && messages.len() == avant + 1 {
+        if resultat.is_err() && messages.len() == avant + 1 && messages.last().is_some_and(est_message_personne) {
             // Rien n'a été répondu : le message est rendu à la personne au lieu de rester sans suite.
             messages.pop();
+            if messages.is_empty() && nouvelle {
+                // le fichier ne contenait que ce message, qui retourne dans la zone de saisie
+                let _ = std::fs::remove_file(&self.session.fichier);
+            }
             f.emettre(Ev::RendreSaisie(texte.to_string()));
         }
+        self.enregistrer(&messages, f);
         self.messages = messages;
-        self.session.sauver(&self.messages);
         if let Err(e) = &resultat {
             f.emettre(if self.annule() { Ev::Info(e.clone()) } else { Ev::Erreur(e.clone()) });
         }
@@ -725,6 +842,7 @@ impl Agent {
         let (mut derniere_etape, mut repetitions) = (String::new(), 0u32);
         let (mut derniers_appels, mut memes_appels) = (String::new(), 0u32);
         let mut reessais = 0usize;
+        let mut illisibles = 0u32;
         let connus: Vec<String> = self.outils(profondeur).iter().filter_map(|d| d.pointer("/function/name").and_then(Value::as_str).map(str::to_string)).collect();
         for _ in 0..self.cfg.max_turns {
             if self.annule() {
@@ -895,6 +1013,12 @@ impl Agent {
                 return Ok(rep.texte);
             }
             if appels.is_empty() {
+                if rep.texte.contains("<tool_call>") && rep.fin != "length" && !connus.is_empty() && illisibles < APPELS_ILLISIBLES_MAX {
+                    // un appel d'outil écrit dans la réponse, mais illisible : le travail n'est pas fini pour autant
+                    illisibles += 1;
+                    messages.push(json!({"role": "user", "content": format!("{} {}", entete_rappel(), tm!("Votre appel d'outil n'a pas pu être lu : ce n'est pas un objet JSON valide, rien n'a été exécuté. Recommencez-le avec l'outil lui-même, en doublant les barres obliques inverses des chemins (C:\\\\dossier\\\\fichier)."))}));
+                    continue;
+                }
                 if rep.fin == "length" && principal {
                     f.emettre(Ev::Info(t!("La réponse a été coupée : la limite de longueur est atteinte. Écrivez « continue » pour la suite.").to_string()));
                 }
@@ -926,6 +1050,7 @@ impl Agent {
             }
 
             relances = 0;
+            illisibles = 0;
             relance_vide = false;
             let mut refuse = false;
             let (mut etape, mut ces_appels) = (String::new(), String::new());
@@ -952,7 +1077,12 @@ impl Agent {
                     f.emettre(Ev::OutilFin { id: id.clone(), ok: !sortie.erreur, apercu: sortie.apercu.clone(), vue: sortie.vue.clone() });
                 }
                 etape.push_str(&format!("{nom}\u{1}{args}\u{1}{}\u{2}", sortie.texte));
-                messages.push(json!({"role": "tool", "tool_call_id": id, "name": nom, "content": sortie.texte}));
+                let mut reponse = json!({"role": "tool", "tool_call_id": id, "name": nom, "content": sortie.texte});
+                if sortie.erreur {
+                    // pour l'écran, quand la conversation sera rouverte ; jamais envoyé au modèle
+                    reponse["echec"] = json!(true);
+                }
+                messages.push(reponse);
             }
             repetitions = if etape == derniere_etape { repetitions + 1 } else { 1 };
             memes_appels = if ces_appels == derniers_appels { memes_appels + 1 } else { 1 };
@@ -975,7 +1105,7 @@ impl Agent {
             }
             if principal {
                 // Chaque étape est gardée sur le disque : une coupure au milieu d'un long travail ne perd que l'étape en cours.
-                self.session.sauver(messages);
+                self.enregistrer(messages, f);
             }
             if refuse {
                 if !principal {
@@ -1037,13 +1167,7 @@ impl Agent {
                     Vue::Rien
                 };
                 let detail = match nom {
-                    "Shell" => {
-                        let c = args.get("command").and_then(Value::as_str).unwrap_or("");
-                        match args.get("description").and_then(Value::as_str).filter(|d| !d.trim().is_empty()) {
-                            Some(d) => format!("{c}\n\n{d}"),
-                            None => c.to_string(),
-                        }
-                    }
+                    "Shell" => args.get("command").and_then(Value::as_str).unwrap_or("").to_string(),
                     "WebFetch" => args.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
                     "Write" | "Edit" => tools::resoudre(&self.cfg, args.get("file_path").and_then(Value::as_str).unwrap_or("")).display().to_string(),
                     "Screenshot" | "Click" | "Type" => crate::ecran::detail(nom, args),
@@ -1051,7 +1175,8 @@ impl Agent {
                     "GenerateVideo" => crate::videos::detail(&self.cfg, args),
                     _ => args.to_string(),
                 };
-                let decision = f.demander(Demande { resume: resume.to_string(), detail, vue, toujours: toujours.as_ref().map(|(l, _)| l.clone()) });
+                let explication = if nom == "Shell" { args.get("description").and_then(Value::as_str).unwrap_or("").trim().to_string() } else { String::new() };
+                let decision = f.demander(Demande { resume: resume.to_string(), detail, explication, vue, toujours: toujours.as_ref().map(|(l, _)| l.clone()) });
                 match decision {
                     Decision::Non => return (Sortie::echec(tm!("La personne a refusé cette action. Ne la retentez pas : attendez ses consignes.")), true),
                     Decision::OuiToujours => {
@@ -1253,7 +1378,8 @@ impl Agent {
     /// mémoire avant qu'on s'en aperçoive.
     fn contexte_presque_plein(&self, messages: &[Value]) -> bool {
         let deja_compte = if self.dernier_usage.is_some() { self.comptes.min(messages.len()) } else { 0 };
-        self.cfg.max_context > 0 && self.contexte_utilise() + jetons_estimes(&messages[deja_compte..]) >= seuil_compactage(&self.cfg)
+        let total = self.contexte_utilise() + jetons_estimes(&messages[deja_compte..]);
+        self.cfg.max_context > 0 && total >= seuil_compactage(&self.cfg).max(self.palier.min(self.cfg.max_context / 100 * 85))
     }
 
     /// Garde l'historique complet dans un fichier neuf.
@@ -1279,7 +1405,7 @@ impl Agent {
         let mut avec_outils = true;
         let resume = loop {
             let mut envoi = vec![json!({"role": "system", "content": self.systeme})];
-            envoi.extend(a_resumer.iter().cloned());
+            envoi.extend(a_resumer.iter().map(etiqueter_images));
             envoi.push(json!({"role": "user", "content": consigne_resume()}));
             let effort = if self.cfg.externe.is_some() {
                 ""
@@ -1294,10 +1420,12 @@ impl Agent {
                     f.emettre(Ev::Lecture { fait, total });
                 }
             }) {
-                Ok(r) if !r.texte.trim().is_empty() => break r.texte,
+                // une phrase suivie d'un appel d'outil, ou un texte coupé, n'est pas un résumé : le garder ferait tout oublier
+                Ok(r) if !r.texte.trim().is_empty() && r.appels.is_empty() && !r.texte.contains("<tool_call>") && r.fin != "length" => break r.texte,
                 // le modèle a appelé un outil au lieu d'écrire : la demande repart sans outils
                 Ok(_) if avec_outils => avec_outils = false,
-                Ok(_) => return Err(t!("Le résumé est revenu vide ; la conversation est gardée telle quelle.").to_string()),
+                Ok(r) if r.texte.trim().is_empty() => return Err(t!("Le résumé est revenu vide ; la conversation est gardée telle quelle.").to_string()),
+                Ok(_) => return Err(t!("Le résumé est revenu incomplet ; la conversation est gardée telle quelle.").to_string()),
                 Err(ErreurApi::Contexte(_)) if !raccourci => {
                     // La demande de résumé ne tient pas : on allège d'abord les longs résultats d'outils.
                     raccourci = true;
@@ -1321,7 +1449,10 @@ impl Agent {
         let mut gardes = messages[debut_des_derniers(messages, place)..].to_vec();
         faire_tenir(&mut gardes, place);
 
-        let archive = self.archiver(messages);
+        // sans copie complète sur le disque, remplacer la conversation la perdrait pour de bon
+        let Some(archive) = self.archiver(messages) else {
+            return Err(t!("L'historique complet n'a pas pu être écrit sur le disque ; la conversation est gardée telle quelle.").to_string());
+        };
         let mut texte = format!("{}\n\n{}", entete_resume(), resume.trim());
         if en_cours {
             let visible = |d: &str| gardes.iter().any(|m| est_message_personne(m) && session::texte_de(&m["content"]).starts_with(d));
@@ -1334,9 +1465,7 @@ impl Agent {
                 texte.push_str(&tm!("\n\n# La liste des étapes (TodoWrite)\n{liste}", liste = liste.join("\n")));
             }
         }
-        if let Some(archive) = &archive {
-            texte.push_str(&tm!("\n\n[L'historique complet est dans le fichier {fichier} : le lire avec Read si un détail manque.]", fichier = archive.display()));
-        }
+        texte.push_str(&tm!("\n\n[L'historique complet est dans le fichier {fichier} : le lire avec Read si un détail manque.]", fichier = archive.display()));
         if en_cours {
             texte.push_str(tm!("\n\n[Reprenez l'action en cours exactement là où elle en était, sans redemander ni refaire ce qui est déjà dit ci-dessus. Les derniers échanges, s'il y en a, suivent tels quels.]"));
         }
@@ -1344,12 +1473,10 @@ impl Agent {
         messages.push(json!({"role": "user", "content": texte}));
         messages.extend(gardes);
         self.dernier_usage = None;
-        self.session.sauver(messages);
-        f.emettre(Ev::Info(if let Some(archive) = &archive {
-            t!("Conversation résumée pour libérer de la mémoire. L'historique complet est gardé dans {fichier}", fichier = archive.display())
-        } else {
-            t!("Conversation résumée pour libérer de la mémoire.").to_string()
-        }));
+        // pas de nouveau résumé avant que la conversation ait vraiment grossi (un huitième de la mémoire)
+        self.palier = (self.systeme.len() + outils.iter().map(|o| o.to_string().len()).sum::<usize>()) as u64 * 2 / 7 + jetons_estimes(messages) + self.cfg.max_context / 8;
+        self.enregistrer(messages, f);
+        f.emettre(Ev::Info(t!("Conversation résumée pour libérer de la mémoire. L'historique complet est gardé dans {fichier}", fichier = archive.display())));
         Ok(())
     }
 
@@ -1371,3 +1498,6 @@ impl Agent {
 #[cfg(test)]
 #[path = "essais_agent.rs"]
 mod essais;
+#[cfg(test)]
+#[path = "essais_memoire.rs"]
+mod essais_memoire;

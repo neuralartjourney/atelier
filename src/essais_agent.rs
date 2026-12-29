@@ -135,8 +135,8 @@ fn une_conversation_supprimee_part_a_la_corbeille_sans_rien_detruire() {
     let dossier = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("essais").join("corbeille");
     let _ = std::fs::remove_dir_all(&dossier);
     std::env::set_var("ATELIER_HOME", &dossier);
-    let s = Session::nouvelle(std::path::Path::new("C:/projet-essai"));
-    s.sauver(&[json!({"role": "user", "content": "Bonjour"})]);
+    let mut s = Session::nouvelle(std::path::Path::new("C:/projet-essai"));
+    s.sauver(&[json!({"role": "user", "content": "Bonjour"})]).unwrap();
     assert!(s.fichier.is_file());
     let c1 = session::mettre_a_la_corbeille(&s.fichier).unwrap();
     assert!(!s.fichier.exists(), "la conversation n'est plus dans la liste");
@@ -144,7 +144,7 @@ fn une_conversation_supprimee_part_a_la_corbeille_sans_rien_detruire() {
     // (les essais tournent ensemble et changent ATELIER_HOME chacun : on vérifie le dossier « corbeille », pas sa racine)
     assert!(c1.components().any(|c| c.as_os_str() == "corbeille"));
     // une deuxième du même nom ne remplace pas la première
-    s.sauver(&[json!({"role": "user", "content": "Encore"})]);
+    s.sauver(&[json!({"role": "user", "content": "Encore"})]).unwrap();
     let c2 = session::mettre_a_la_corbeille(&s.fichier).unwrap();
     assert_ne!(c1, c2);
     assert!(c1.is_file() && c2.is_file());
@@ -167,7 +167,7 @@ fn rembobiner_coupe_avant_le_message_et_garde_une_copie_complete() {
         json!({"role": "user", "content": "Tu tournes en rond"}),
         json!({"role": "assistant", "content": "je vérifie"}),
     ];
-    agent.session.sauver(&agent.messages);
+    agent.session.sauver(&agent.messages).unwrap();
     // revenir avant le 2e message de la personne : il revient, et tout ce qui suit disparaît
     assert_eq!(agent.rembobiner(2, "Deuxième demande").as_deref(), Some("Deuxième demande"));
     assert_eq!(agent.messages.len(), 3);

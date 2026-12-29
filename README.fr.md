@@ -24,7 +24,9 @@ d'abord votre accord.
 - **Télécharger un modèle en un clic.** Dans cette même liste, « Télécharger un modèle… » ouvre une fenêtre avec les
   modèles essayés avec Atelier (le fichier `catalogue.json` de ce dépôt), puis tous ceux que votre Strata sait
   installer (plus de 80 tailles avec Strata 0.2.40), avec leur poids, s'ils conviennent à votre PC, et une recherche.
-  Strata télécharge et prépare lui-même ceux de sa liste. S'il est trop ancien pour un modèle, un bouton le met à jour. Un clic sur un modèle essayé le télécharge chez son
+  Strata télécharge et prépare lui-même ceux de sa liste. S'il est trop ancien pour un modèle, un bouton le met à jour,
+  que vous ayez le terminal de Strata ou son application (un Strata décompressé à la main se met à jour depuis sa
+  page). Un clic sur un modèle essayé le télécharge chez son
   auteur (le téléchargement reprend après une coupure), vérifie l'empreinte de chaque fichier, puis le fait préparer
   par Strata : il apparaît ensuite parmi les modèles installés. Un modèle trop gros pour la carte graphique, la
   mémoire vive ou le disque, ou qui demande un Strata plus récent, dit pourquoi il ne peut pas être installé. Il faut
@@ -206,7 +208,8 @@ votre projet).
 - Lire un site demande votre accord une fois par site. Cliquer et écrire est un accord à part, toujours demandé, même
   en mode « tout autoriser ». « Oui, et ne plus demander » retient ce site pour la session
   (`Browser(domaine:exemple.fr)` et `BrowserAct(domaine:exemple.fr)` dans le réglage `permissions` le font pour de
-  bon). Les fichiers de votre dossier de travail s'ouvrent sans demander.
+  bon). Les fichiers de votre dossier de travail s'ouvrent sans demander ; une page ouverte par le modèle ne peut pas
+  montrer de fichiers d'ailleurs.
 - Le modèle ne lit ni ne remplit jamais un champ de mot de passe : vous tapez les vôtres vous-même. Si vous ouvrez un
   compte sur un site, le modèle peut ensuite lire ce que ce site vous montre, une fois le site autorisé.
 - La page tourne dans WebView2, le moteur d'Edge fourni avec Windows, avec son propre profil

@@ -178,6 +178,11 @@ fn fil_agent(mut agent: Agent, rx: Receiver<Cmd>, tx: Sender<Msg>, ouverte: Arc<
     }
 }
 
+/// « # une consigne » tient sur une ligne ; un texte plus long qui commence par « # » est une demande mise en forme.
+fn consigne_a_noter(texte: &str) -> Option<&str> {
+    texte.strip_prefix('#').filter(|r| !texte.contains('\n') && !r.starts_with('#')).map(str::trim)
+}
+
 /// Exécute un ordre de l'écran. Faux quand il faut s'arrêter.
 fn executer_ordre(agent: &mut Agent, cmd: Cmd, f: &mut FacadeCanal) -> bool {
     {
@@ -194,7 +199,7 @@ fn executer_ordre(agent: &mut Agent, cmd: Cmd, f: &mut FacadeCanal) -> bool {
                 f.emettre(Ev::Info(tools::tronquer_milieu(&s.texte, 4000)));
                 agent.messages.push(serde_json::json!({"role": "user", "content":
                     format!("{}{}", t!("[La personne a lancé elle-même cette commande : {commande}]\n[Sortie]\n", commande = commande), s.texte)}));
-                agent.session.sauver(&agent.messages);
+                agent.enregistrer_tout(f);
                 f.emettre(Ev::FinTour);
             }
             Cmd::Compacter => agent.compacter_a_la_demande(f),
@@ -239,6 +244,7 @@ fn executer_ordre(agent: &mut Agent, cmd: Cmd, f: &mut FacadeCanal) -> bool {
                 agent.cfg.deny = c.deny;
                 agent.cfg.mode = mode;
                 agent.cfg.reglages_ignores = c.reglages_ignores;
+                agent.cfg.reglages_illisibles = c.reglages_illisibles;
                 agent.effacer();
                 f.emettre(Ev::Efface);
                 if let Some(avis) = agent.cfg.avis_reglages_ignores() {
@@ -376,6 +382,8 @@ impl Saisie {
 
 pub struct App {
     cfg: Config,
+    /// Vrai dans la fenêtre, faux dans un terminal : les touches n'y sont pas les mêmes.
+    en_fenetre: bool,
     blocs: Vec<Entree>,
     saisie: Saisie,
     historique: Vec<String>,
@@ -452,6 +460,7 @@ impl App {
             usage: None,
             vitesse: None,
             sante: None,
+            en_fenetre: false,
             sante_connue: false,
             moteur: None,
             etat_moteur: EtatMoteur::Rien,
@@ -847,7 +856,7 @@ impl App {
                             resume: tools::resume(&self.cfg, nom, &args),
                             etat: EtatOutil::Ok,
                             apercu: String::new(),
-                            vue: Vue::Rien,
+                            vue: if nom == "TodoWrite" { Vue::Taches(tools::lire_taches(&args).unwrap_or_default()) } else { Vue::Rien },
                         });
                     }
                 }
@@ -856,8 +865,12 @@ impl App {
                     let id = m.get("tool_call_id").and_then(Value::as_str).unwrap_or("");
                     let reponse = session::texte_de(&m["content"]);
                     let ligne: String = reponse.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(200).collect();
-                    if let Some(Bloc::Outil { apercu, .. }) = self.blocs.iter_mut().rev().map(|e| &mut e.bloc).find(|b| matches!(b, Bloc::Outil { id: i, .. } if i == id && !id.is_empty())) {
+                    let echec = m.get("echec").and_then(Value::as_bool).unwrap_or(false) || reponse == tm!("La personne a refusé cette action. Ne la retentez pas : attendez ses consignes.");
+                    if let Some(Bloc::Outil { apercu, etat, .. }) = self.blocs.iter_mut().rev().map(|e| &mut e.bloc).find(|b| matches!(b, Bloc::Outil { id: i, .. } if i == id && !id.is_empty())) {
                         *apercu = ligne;
+                        if echec {
+                            *etat = EtatOutil::Echec;
+                        }
                     }
                 }
                 _ => {}
@@ -930,8 +943,8 @@ impl App {
             return;
         }
         if self.occupe {
-            if let Some(note) = texte.strip_prefix('#') {
-                self.noter_memoire(note.trim());
+            if let Some(note) = consigne_a_noter(&texte) {
+                self.noter_memoire(note);
             } else if texte.starts_with('!') {
                 // Une commande à lancer soi-même attend la fin du travail en cours.
                 self.file.push_back(texte);
@@ -943,7 +956,7 @@ impl App {
             }
             return;
         }
-        if (self.en_demarrage() || self.carte_prise) && !self.pret() && !texte.starts_with('!') && !texte.starts_with('#') {
+        if (self.en_demarrage() || self.carte_prise) && !self.pret() && !texte.starts_with('!') && consigne_a_noter(&texte).is_none() {
             // Le modèle se charge encore, ou une vidéo occupe la carte : la demande partira toute seule dès qu'il sera prêt.
             self.file.push_back(texte);
             let note = if self.carte_prise { t!("Une vidéo est en cours : votre demande partira ensuite") } else { t!("Votre demande partira dès que le modèle sera prêt") };
@@ -960,8 +973,8 @@ impl App {
             }
             return;
         }
-        if let Some(note) = texte.strip_prefix('#') {
-            self.noter_memoire(note.trim());
+        if let Some(note) = consigne_a_noter(&texte) {
+            self.noter_memoire(note);
             return;
         }
         self.envoyer(texte);
@@ -1439,6 +1452,13 @@ impl App {
             let d = crate::langue::tr(d);
             t.push_str(&format!("  {c:<13} {d}\n"));
         }
+        if self.en_fenetre {
+            t.push_str(t!(
+                "\nTouches\n  Entrée        envoyer\n  Maj+Entrée    aller à la ligne\n  Ctrl+Entrée   envoyer tout de suite pendant un travail\n  Échap         interrompre le travail en cours, ou refuser une demande d'accord\n  F2            dicter\n  Ctrl+F        chercher dans la conversation\n  Ctrl+B        ouvrir ou fermer le navigateur\n\nRaccourcis de saisie\n  !commande     lancer vous-même une commande\n  # consigne    la noter pour les prochaines conversations (une seule ligne)\n  un chemin d'image dans le message la montre au modèle"
+            ));
+            self.info(t);
+            return;
+        }
         t.push_str(t!(
             "\nTouches\n  Entrée        envoyer\n  Alt+Entrée    aller à la ligne (ou Ctrl+J)\n  Échap         interrompre le travail en cours\n  Maj+Tab       changer de mode d'accord\n  Ctrl+O        montrer ou cacher la réflexion\n  Page préc./suiv., molette   remonter dans la conversation\n  Ctrl+C deux fois            quitter\n\nRaccourcis de saisie\n  !commande     lancer vous-même une commande\n  # consigne    la noter pour les prochaines conversations\n  un chemin d'image dans le message la montre au modèle\n  Maj + glisser pour sélectionner du texte à la souris"
         ));
@@ -1713,7 +1733,8 @@ impl App {
         app.recevoir(Msg::Demande(
             Demande {
                 resume: t!("Commande(cargo test)").into(),
-                detail: t!("cargo test --all\n\nLance les tests du projet").into(),
+                detail: "cargo test --all".into(),
+                explication: t!("Lance les tests du projet").into(),
                 vue: Vue::Rien,
                 toujours: Some(t!("Oui, et ne plus demander pour les commandes « cargo test … » pendant la session").into()),
             },
@@ -1861,7 +1882,8 @@ mod essais {
         app.recevoir(Msg::Demande(
             Demande {
                 resume: "Commande(cargo test)".into(),
-                detail: "cargo test --all\n\nLance les tests du projet".into(),
+                detail: "cargo test --all".into(),
+                explication: "Lance les tests du projet".into(),
                 vue: Vue::Rien,
                 toujours: Some("Oui, et ne plus demander pour les commandes « cargo test … » pendant la session".into()),
             },
@@ -1888,7 +1910,8 @@ mod essais {
         app.recevoir(Msg::Demande(
             Demande {
                 resume: "Commande(cargo test)".into(),
-                detail: "cargo test --all\n\nLance les tests du projet".into(),
+                detail: "cargo test --all".into(),
+                explication: "Lance les tests du projet".into(),
                 vue: Vue::Rien,
                 toujours: Some("Oui, et ne plus demander pour les commandes « cargo test … » pendant la session".into()),
             },

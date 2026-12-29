@@ -40,7 +40,7 @@ pub enum Evenement {
 
 pub struct Dictee {
     pub etat: Etat,
-    recu: Option<Receiver<Evenement>>,
+    pub recu: Option<Receiver<Evenement>>,
     arret: Arc<AtomicBool>,
     abandon: Arc<AtomicBool>,
 }

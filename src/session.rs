@@ -12,6 +12,13 @@ pub struct Session {
     pub id: String,
     pub fichier: PathBuf,
     pub dossier_travail: PathBuf,
+    /// La date et la taille du fichier quand cette fenêtre l'a lu ou écrit : s'il a changé, une autre fenêtre y travaille.
+    vu: Option<(SystemTime, u64)>,
+}
+
+fn etat_du_fichier(fichier: &Path) -> Option<(SystemTime, u64)> {
+    let m = std::fs::metadata(fichier).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 pub struct Resume {
@@ -63,6 +70,7 @@ impl Session {
             fichier: dossier_sessions(dossier_travail).join(format!("{id}.jsonl")),
             id,
             dossier_travail: dossier_travail.to_path_buf(),
+            vu: None,
         }
     }
 
@@ -71,21 +79,29 @@ impl Session {
             id: fichier.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(horodatage),
             fichier: fichier.to_path_buf(),
             dossier_travail: dossier_travail.to_path_buf(),
+            vu: etat_du_fichier(fichier),
         }
     }
 
-    /// Réécrit le fichier entier : une ligne d'en-tête, puis un message par ligne.
-    pub fn sauver(&self, messages: &[Value]) {
+    /// Réécrit le fichier entier : une ligne d'en-tête, puis un message par ligne. Vrai si une autre fenêtre avait écrit
+    /// dans ce fichier entre-temps : il est alors laissé tel quel, et cette conversation continue dans un fichier à part.
+    pub fn sauver(&mut self, messages: &[Value]) -> std::io::Result<bool> {
         if messages.is_empty() {
-            return;
+            return Ok(false);
         }
-        let Some(parent) = self.fichier.parent() else { return };
-        if std::fs::create_dir_all(parent).is_err() {
-            return;
+        let Some(parent) = self.fichier.parent().map(Path::to_path_buf) else { return Ok(false) };
+        std::fs::create_dir_all(&parent)?;
+        let mut nom_d_avant = None;
+        let a_part = self.vu.is_some() && etat_du_fichier(&self.fichier).is_some_and(|e| Some(e) != self.vu);
+        if a_part {
+            nom_d_avant = titre_note(&self.fichier);
+            let base = format!("{}-{}", horodatage(), std::process::id());
+            self.id = (0..).map(|n| if n == 0 { base.clone() } else { format!("{base}-{n}") }).find(|id| !parent.join(format!("{id}.jsonl")).exists()).unwrap_or(base);
+            self.fichier = parent.join(format!("{}.jsonl", self.id));
         }
         // Le nom est choisi une fois pour toutes : un résumé, qui remplace les premiers messages, ne le change plus.
         let anciens = if titre_note(&self.fichier).is_none() { charger(&self.fichier) } else { None };
-        let titre = titre_de(&self.fichier, anciens.as_deref().unwrap_or(messages), &dossier_appli().join("archives"));
+        let titre = nom_d_avant.unwrap_or_else(|| titre_de(&self.fichier, anciens.as_deref().unwrap_or(messages), &dossier_appli().join("archives")));
         let mut texte = json!({"type": "session", "id": self.id, "dossier": self.dossier_travail.to_string_lossy(), "titre": titre}).to_string();
         texte.push('\n');
         for m in messages {
@@ -93,9 +109,11 @@ impl Session {
             texte.push('\n');
         }
         let provisoire = self.fichier.with_extension("jsonl.tmp");
-        if std::fs::write(&provisoire, texte).is_ok() {
-            let _ = std::fs::rename(&provisoire, &self.fichier);
-        }
+        std::fs::write(&provisoire, texte).and_then(|_| std::fs::rename(&provisoire, &self.fichier)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&provisoire);
+        })?;
+        self.vu = etat_du_fichier(&self.fichier);
+        Ok(a_part)
     }
 }
 
@@ -286,16 +304,16 @@ mod essais {
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("20260101-120000.jsonl");
         let resume = moi(&format!("{}\n\nNote", crate::agent::entete_resume()));
-        let s = Session::reprise(&f, &d);
-        s.sauver(&[moi("\"C:\\images\\a b.png\" Répare le moteur")]);
+        let mut s = Session::reprise(&f, &d);
+        s.sauver(&[moi("\"C:\\images\\a b.png\" Répare le moteur")]).unwrap();
         assert_eq!(titre_note(&f).as_deref(), Some("Répare le moteur"), "sans le chemin de l'image");
         // résumé, puis reprise avec un nouveau message : le nom ne bouge pas
-        s.sauver(std::slice::from_ref(&resume));
-        Session::reprise(&f, &d).sauver(&[resume.clone(), moi("Autre chose")]);
+        s.sauver(std::slice::from_ref(&resume)).unwrap();
+        Session::reprise(&f, &d).sauver(&[resume.clone(), moi("Autre chose")]).unwrap();
         assert_eq!(titre_et_nombre(&f), Some(("Répare le moteur".to_string(), 2)));
         // la copie d'un retour en arrière porte ce nom, avec une marque
         let copie = d.join("20260101-120000-avant-rembobinage-20260102-120000.jsonl");
-        Session::reprise(&copie, &d).sauver(std::slice::from_ref(&resume));
+        Session::reprise(&copie, &d).sauver(std::slice::from_ref(&resume)).unwrap();
         assert_eq!(titre_et_nombre(&copie).unwrap().0, "Copie : Répare le moteur");
         // un ancien fichier déjà résumé, sans nom : il est retrouvé dans l'historique complet
         let vieux = d.join("20250101-120000.jsonl");

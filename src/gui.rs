@@ -704,7 +704,8 @@ impl Fenetre {
         f
     }
 
-    fn vide(app: App, image: Option<PathBuf>, erreur_image: Arc<Mutex<Option<String>>>) -> Fenetre {
+    fn vide(mut app: App, image: Option<PathBuf>, erreur_image: Arc<Mutex<Option<String>>>) -> Fenetre {
+        app.en_fenetre = true;
         Fenetre {
             app,
             texte: String::new(),
@@ -1104,6 +1105,22 @@ impl Fenetre {
 
     fn accueil(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         ui.add_space((ui.available_height() * 0.18).max(20.0));
+        if self.app.sante.is_none() && crate::config::aucun_modele(&self.app.cfg) {
+            // rien ne peut répondre : le premier geste utile est de choisir un modèle, pas d'écrire
+            ui.label(en_ligne(t!("Il manque un modèle"), 24.0, TEXTE, true));
+            ui.add_space(2.0);
+            ui.label(RichText::new(t!("Atelier fait travailler un modèle d'IA sur votre ordinateur, et aucun n'est encore branché. Choisissez-en un dans la liste : Atelier dit lesquels conviennent à votre PC, puis le télécharge et le prépare.")).color(GRIS));
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(egui::Button::new(RichText::new(t!("Choisir un modèle à télécharger")).color(Color32::from_rgb(16, 30, 26)).size(15.0)).fill(ACCENT).corner_radius(8).min_size(egui::vec2(0.0, 34.0))).clicked() {
+                    actions.push(Action::Catalogue);
+                }
+                if ui.add(egui::Button::new(t!("J'utilise LM Studio ou Ollama")).corner_radius(8).min_size(egui::vec2(0.0, 34.0))).clicked() {
+                    actions.push(Action::Commande("/externe".to_string()));
+                }
+            });
+            return;
+        }
         ui.label(en_ligne(t!("Que voulez-vous faire ?"), 24.0, TEXTE, true));
         ui.add_space(2.0);
         ui.label(RichText::new(t!("Écrivez votre demande en français, en bas. L'assistant lit, modifie et fait tourner les fichiers du dossier, et vous demande votre accord avant de changer quoi que ce soit.")).color(GRIS));
@@ -1320,12 +1337,16 @@ impl Fenetre {
             match &a.demande.vue {
                 Vue::Diff { lignes, ajouts, retraits } => {
                     ui.label(petit(format!("{}    +{ajouts} −{retraits}", a.demande.detail), GRIS));
-                    let haut = (ui.ctx().screen_rect().height() * 0.45).max(220.0);
+                    let haut = haut_accord(ui, 0.45, 220.0);
                     egui::ScrollArea::vertical().id_salt("accord-diff").max_height(haut).show(ui, |ui| diff(ui, lignes, 5000, true));
                 }
                 _ => {
-                    let (commande, explication) = a.demande.detail.split_once("\n\n").unwrap_or((a.demande.detail.as_str(), ""));
-                    let haut = (ui.ctx().screen_rect().height() * 0.4).max(160.0);
+                    let (commande, explication) = (a.demande.detail.as_str(), a.demande.explication.as_str());
+                    let lignes = commande.lines().count();
+                    if lignes > 5 {
+                        ui.label(petit(t!("{n} lignes : faites défiler pour tout lire", n = lignes), JAUNE));
+                    }
+                    let haut = haut_accord(ui, 0.4, 160.0);
                     egui::ScrollArea::vertical().id_salt("accord-detail").max_height(haut).show(ui, |ui| bloc_code(ui, commande));
                     if !explication.is_empty() {
                         ui.add(egui::Label::new(petit(explication, GRIS)).wrap());
@@ -1436,7 +1457,9 @@ impl Fenetre {
                         } else {
                             t!("Tapez / pour les commandes.")
                         };
+                        // un nom fixe : sans lui, le curseur s'en va dès qu'une ligne apparaît ou disparaît au-dessus
                         let champ = egui::TextEdit::multiline(&mut self.texte)
+                            .id(egui::Id::new("saisie-du-message"))
                             .hint_text(RichText::new(invite).color(SOMBRE))
                             .desired_rows(1)
                             .desired_width((ui.available_width() - 44.0).max(80.0))
@@ -1454,7 +1477,7 @@ impl Fenetre {
                         if rep.has_focus() {
                             let (entree, haut, bas, tab) = ui.input(|i| {
                                 (
-                                    i.key_pressed(egui::Key::Enter) && !i.modifiers.shift,
+                                    i.key_pressed(egui::Key::Enter) && !i.modifiers.shift && !i.modifiers.alt,
                                     i.key_pressed(egui::Key::ArrowUp),
                                     i.key_pressed(egui::Key::ArrowDown),
                                     i.key_pressed(egui::Key::Tab),
@@ -1613,6 +1636,25 @@ impl Fenetre {
             ui.set_width(large);
             // sur ce fond, un bouton ou une case sans bord ne se verrait pas
             ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, SOMBRE);
+            // un Atelier ancien ne connaît ni les derniers modèles ni la mise à jour de Strata : cela passe avant le reste
+            match &*self.maj.lock().unwrap() {
+                crate::maj::Etat::Disponible(v) => {
+                    ui.add(egui::Label::new(RichText::new(t!("Mettez d'abord Atelier à jour : cette liste et ses boutons datent de votre version actuelle.")).color(JAUNE)).wrap());
+                    if ui.add(egui::Button::new(RichText::new(t!("⬇  Installer la version {v}", v = v)).color(Color32::from_rgb(16, 30, 26))).fill(ACCENT)).clicked() {
+                        actions.push(Action::MiseAJour);
+                    }
+                    ui.separator();
+                }
+                crate::maj::Etat::Telechargement(v) => {
+                    ui.label(RichText::new(t!("Téléchargement de la {v}…", v = v)).color(JAUNE));
+                    ui.separator();
+                }
+                crate::maj::Etat::Installee(v) => {
+                    ui.add(egui::Label::new(RichText::new(t!("La version {v} est installée : fermez puis rouvrez Atelier avant de continuer.", v = v)).color(JAUNE)).wrap());
+                    ui.separator();
+                }
+                _ => {}
+            }
             if !trouve {
                 ui.add(egui::Label::new(RichText::new(t!("Strata n'a pas été trouvé. C'est le moteur qui fait tourner les modèles : installez-le, ou montrez où il est.")).color(JAUNE)).wrap());
                 ui.horizontal(|ui| {
@@ -1743,6 +1785,7 @@ impl Fenetre {
     /// Le bouton qui met Strata à jour ; pour un Strata rangé autrement que par son installeur, sa page.
     fn bouton_maj_strata(&self, ui: &mut egui::Ui, s: &crate::catalogue::Suivi, strata: Option<&Path>, actions: &mut Vec<Action>) {
         if crate::catalogue::strata_a_mettre_a_jour(strata).is_none() {
+            ui.add(egui::Label::new(petit(t!("Ce Strata n'a pas été posé par son installeur : Atelier ne peut pas le mettre à jour lui-même. Prenez la dernière version sur sa page."), GRIS)).wrap());
             ui.hyperlink_to(t!("Page de Strata"), "https://github.com/Niko1221/Strata");
             return;
         }
@@ -1819,6 +1862,10 @@ impl Fenetre {
                 self.focus_voulu = true;
             }
             Action::EnvoyerMaintenant => {
+                if self.dictee.active() {
+                    self.dictee.annuler();
+                    self.dicte.clear();
+                }
                 let texte = std::mem::take(&mut self.texte);
                 self.app.saisie.mettre(texte.trim());
                 self.app.envoyer_maintenant();
@@ -1883,7 +1930,11 @@ impl Fenetre {
                             }
                         }
                     }
-                    Err(e) => self.app.note = Some((e, Instant::now())),
+                    // trop long pour la petite ligne du bas, qui s'efface : l'erreur reste dans la conversation
+                    Err(e) => {
+                        self.studio.ouvert = false;
+                        self.app.ajouter(Bloc::Erreur(e));
+                    }
                 }
             }
             Action::MiseAJour => {
@@ -2221,6 +2272,13 @@ impl Fenetre {
     }
 }
 
+/// La hauteur laissée à ce qu'on montre dans une demande d'accord : en petite fenêtre, les boutons « Oui » et « Non » et la
+/// zone de saisie restent visibles.
+fn haut_accord(ui: &egui::Ui, part: f32, au_moins: f32) -> f32 {
+    let h = ui.ctx().screen_rect().height();
+    (h * part).max(au_moins).min((h - 370.0).max(70.0))
+}
+
 impl eframe::App for Fenetre {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.navigateur.fermer();
@@ -2272,21 +2330,25 @@ impl eframe::App for Fenetre {
         }
         // fermer pendant un travail : la personne confirme d'abord
         let film = self.studio.occupe();
+        let telecharge = self.catalogue.lock().unwrap().travail.is_some();
         if ferme {
-            if (self.app.occupe || film) && self.fermeture != 2 && self.image.is_none() && !self.app.quitter {
+            if (self.app.occupe || film || telecharge) && self.fermeture != 2 && self.image.is_none() && !self.app.quitter {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.fermeture = 1;
             } else {
                 self.retenir_taille();
             }
         }
-        if self.fermeture == 1 && !self.app.occupe && !film {
+        if self.fermeture == 1 && !self.app.occupe && !film && !telecharge {
             self.fermeture = 0;
         }
         if self.fermeture == 1 {
             let mut choix = None;
             egui::Window::new(t!("Un travail est en cours")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.label(t!("Si vous fermez Atelier maintenant, le travail en cours s'arrête là."));
+                if telecharge && !self.app.occupe && !film {
+                    ui.label(petit(t!("C'est le téléchargement d'un modèle : ce qui est déjà pris est gardé."), GRIS));
+                }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.button(t!("Continuer le travail")).clicked() {
@@ -2436,7 +2498,8 @@ impl eframe::App for Fenetre {
             let cachee = ctx.memory(|m| m.any_popup_open()) || self.fermeture == 1 || self.fenetre_modeles || ctx.input(|i| !i.raw.hovered_files.is_empty());
             let max = (ctx.screen_rect().width() - 640.0).max(320.0);
             egui::SidePanel::right("navigateur").frame(egui::Frame::new().fill(FOND_COTE).inner_margin(egui::Margin::symmetric(6, 0))).resizable(true).default_width(max.min(620.0)).width_range(300.0..=max).show(ctx, |ui| self.navigateur.dessiner(ui, cadre, cachee));
-        } else if !self.studio.ouvert {
+        } else if !self.studio.ouvert && ctx.screen_rect().width() >= 900.0 {
+            // en dessous, ce volet ne laisserait plus de place à la conversation
             egui::SidePanel::right("droite").frame(cote).resizable(true).default_width(290.0).width_range(220.0..=440.0).show(ctx, |ui| self.panneau_droit(ui, &mut actions));
         }
         if self.studio.ouvert {
@@ -2501,6 +2564,10 @@ pub fn ouvrir(mut app: App, image: Option<PathBuf>) -> i32 {
     }
     0
 }
+
+#[cfg(test)]
+#[path = "essais_ecran.rs"]
+mod essais_ecran;
 
 #[cfg(test)]
 mod essais {
