@@ -97,12 +97,7 @@ change quelque chose avant de réessayer. Explique ce que tu fais avec des mots 
   Il demande **Strata 0.2.31 ou plus récent**. Il en existe aussi une version non censurée,
   [SC117/Swift-Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF](https://huggingface.co/SC117/Swift-Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF),
   essayée ici en taille IQ3_S sur une carte de 24 Go (environ 39 Go à télécharger, fichiers d'accompagnement compris).
-  Autre modèle non censuré essayé ici, plus gros :
-  [CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata](https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata)
-  en taille Compact (environ 41 Go à télécharger avec ses fichiers d'accompagnement). Il demande
-  **Strata 0.2.36.1 ou plus récent** et n'existe qu'au format `.strata`. Sur une carte de 24 Go avec 64 Go de
-  mémoire vive : chargé en une minute environ, 65 à 75 jetons par seconde, appels d'outils et lecture d'images.
-  Un troisième, plus léger :
+  Autre modèle non censuré essayé ici, plus léger :
   [Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF](https://huggingface.co/Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF)
   en taille UD-IQ4_XS (environ 18 Go à télécharger avec ses fichiers d'accompagnement). Il demande **Strata 0.2.40 ou
   plus récent**. Sur la même carte : chargé en 25 secondes environ, 60 à 80 jetons par seconde, appels d'outils et
@@ -347,7 +342,7 @@ pas encore gérées par la fenêtre.
 ## État du projet
 
 C'est un projet jeune, essayé sur un seul ordinateur : Windows 11, une carte graphique AMD, Strata 0.2.28 avec un
-modèle Qwen4, et plus brièvement Strata 0.2.32 avec Swift Qwen4, Strata 0.2.36.1 avec NemoChonk Nano 95B, LM Studio et
+modèle Qwen4, et plus brièvement Strata 0.2.32 avec Swift Qwen4, Strata 0.2.40 avec Muse-Glimmer, LM Studio et
 `llama-server`. Les signalements de
 défauts sont les bienvenus.
 

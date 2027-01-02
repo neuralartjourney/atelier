@@ -1122,12 +1122,16 @@ mod essais {
         assert!(l.iter().all(|m| m.octets() > 1 << 30 && !m.nom_affiche.is_empty()));
     }
 
-    /// Avec le réseau : un fichier de 22 Mo, coupé en route puis repris. `cargo test reel -- --ignored`
+    /// Avec le réseau : un fichier de 19 Mo, coupé en route puis repris. `cargo test reel -- --ignored`
     #[test]
     #[ignore]
     fn telechargement_reel_coupe_puis_repris() {
-        let m = &lire_liste(include_str!("../catalogue.json"))[0];
-        let f = m.fichiers.iter().find(|f| f.nom == "tokenizer/tokenizer.json").unwrap();
+        let f = &Fichier {
+            nom: "stories15M-q4_0.gguf".into(),
+            url: "https://huggingface.co/ggml-org/models/resolve/499bc8821c6b12b4e53c5bffcb21ec206f212d81/tinyllamas/stories15M-q4_0.gguf".into(),
+            octets: 19077344,
+            sha256: "66967fbece6dbe97886593fdbb73589584927e29119ec31f08090732d1861739".into(),
+        };
         let lieu = std::env::temp_dir().join(format!("atelier-catalogue-reel-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&lieu);
         let agent = crate::api::agent_http(Duration::from_secs(60));

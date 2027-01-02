@@ -90,11 +90,7 @@ Explain what you do in simple words, in my language.
   It needs **Strata 0.2.31 or later**. There is also an uncensored version,
   [SC117/Swift-Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF](https://huggingface.co/SC117/Swift-Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF),
   tried here in size IQ3_S on a 24 GB card (about 39 GB to download, companion files included). Another uncensored
-  model tried here, a larger one:
-  [CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata](https://huggingface.co/CreeJee/Concise-NemoChonk-Nano-95B-A7B-Derisked-Strata)
-  in size Compact (about 41 GB to download with its companion files). It needs **Strata 0.2.36.1 or later** and only
-  exists in the `.strata` format. On a 24 GB card with 64 GB of memory: loaded in about a minute, 65 to 75 tokens
-  per second, tool calls and image reading. A third, lighter one:
+  model tried here, a lighter one:
   [Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF](https://huggingface.co/Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF)
   in size UD-IQ4_XS (about 18 GB to download with its companion files). It needs **Strata 0.2.40 or later**. On the
   same card: loaded in about 25 seconds, 60 to 80 tokens per second, tool calls and image reading (with Atelier 0.3.8
@@ -333,7 +329,7 @@ in French or in English. Right-to-left scripts (Arabic, Hebrew) are not supporte
 ## State of the project
 
 This is a young project, tried on one computer: Windows 11, an AMD graphics card, Strata 0.2.28 with a Qwen4 model,
-and more briefly Strata 0.2.32 with Swift Qwen4, Strata 0.2.36.1 with NemoChonk Nano 95B, LM Studio and `llama-server`. Bug reports are welcome.
+and more briefly Strata 0.2.32 with Swift Qwen4, Strata 0.2.40 with Muse-Glimmer, LM Studio and `llama-server`. Bug reports are welcome.
 
 ## Details
 
